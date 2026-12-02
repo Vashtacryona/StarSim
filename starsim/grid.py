@@ -1582,12 +1582,25 @@ class Mesh:
                         # SPH: a free-streaming particle next to kinetic-pressure ones takes its
                         # share of their pair forces.  Its own P dV term and the part of the work
                         # done on its thermal (not mean) velocity go to the energy correction kp_R
+                        # The energy it should gain beyond the kick's own work (its P dV term,
+                        # minus the work on its thermal velocity) changes its own thermal
+                        # (peculiar) speed about the cell's mean flow; only what the floor holds
+                        # back goes to kp_R
                         ah = self.gas.akp[p] * (h * AU_YR_PER_KMS)
                         if ah.dot(ah) > 0 or self.gas.ekp[p] != 0:
                             v0 = self.gas.v[p]
-                            self.gas.v[p] = v0 + ah
-                            vbar = 0.5 * (vg0 + v0 + ah)
-                            rb = self.gas.m[p] * (self.gas.ekp[p] * (h * AU_YR_PER_KMS) - (vbar - self.gas.vkp[p]).dot(ah))
+                            vr_ = v0 + ah
+                            vbar = 0.5 * (vg0 + vr_)
+                            dEth = self.gas.ekp[p] * (h * AU_YR_PER_KMS) - (vbar - self.gas.vkp[p]).dot(ah)
+                            ub = self.gas.ubar[p] + ah
+                            dv = vr_ - ub
+                            th0 = 0.5 * dv.dot(dv)
+                            thc = ti.max(th0 + dEth, 0.25 * th0)
+                            v1 = vr_
+                            if th0 > 1e-12:
+                                v1 = ub + dv * ti.sqrt(thc / th0)
+                            self.gas.v[p] = v1
+                            rb = self.gas.m[p] * (dEth - 0.5 * (v1.dot(v1) - vr_.dot(vr_)))
                             ti.atomic_add(self.gas.kp_R[None], ti.cast(rb, ti.f64))
                             ti.atomic_add(self.gas.kp_Rp[1], ti.cast(rb, ti.f64))
                     elif self.gas.kp[p] > 0.5:

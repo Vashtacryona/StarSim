@@ -53,6 +53,8 @@ class KPSPH:
         n = gas.n_max
         self.h = ti.field(ti.f32, n)
         self.rho = ti.field(ti.f32, n)          # [M_sun/AU^3]
+        self.omega = ti.field(ti.f32, n)        # grad-h factor (1 where h was held by a floor or cap)
+        self.hfix = ti.field(ti.i8, n)          # 1: h set by the floor or cap, not by the neighbour count
         self.cnt = ti.field(ti.f32, n)          # neighbours inside 2h (incl. itself)
         self.slev = ti.field(ti.i32, n)
         self.rel = ti.field(ti.i8, n)
@@ -138,6 +140,11 @@ class KPSPH:
             d = 21.0 / (16.0 * 3.14159265 * h * h * h * h) * (-5.0 * q) * t * t * t
         return d
 
+    @ti.func
+    def dWdh(self, r, h):
+        """dW/dh = -(3 W + r dW/dr) / h"""
+        return -(3.0 * self.W(r, h) + r * self.dW(r, h)) / h
+
     @ti.kernel
     def _mark(self, rho_unit: ti.f32):
         """relevant particles: kinetic-pressure ones and dense free-streaming ones near them;
@@ -213,7 +220,7 @@ class KPSPH:
                 hp = self.h[p]; xp = self.gas.x[p]
                 L = self.slev[p]
                 c0 = self._cell(xp, L)
-                rho = 0.0; n = 0.0
+                rho = 0.0; n = 0.0; drh = 0.0
                 for o in ti.static(ti.grouped(ti.ndrange((-1, 2), (-1, 2), (-1, 2)))):
                     c = c0 + o
                     if c.min() >= 0 and c.max() < N:
@@ -223,13 +230,27 @@ class KPSPH:
                             r = (xp - self.gas.x[j]).norm()
                             if r < 2.0 * hp:
                                 rho += self.gas.m[j] * self.W(r, hp); n += 1.0
+                                drh += self.gas.m[j] * self.dWdh(r, hp)
                 self.rho[p] = rho; self.cnt[p] = n
+                # grad-h factor Omega = 1 + h/(3 rho) d rho/dh (Springel & Hernquist 2002):
+                # with h tied to the local particle density, the pressure force and the P dV
+                # heating must carry 1/Omega.  Where h is held by the floor or the cap it does
+                # not follow the density, and Omega = 1
+                om = 1.0
+                if self.hfix[p] == 0 and rho > 0:
+                    om = ti.min(ti.max(1.0 + hp * drh / (3.0 * rho), 0.5), 1.5)
+                self.omega[p] = om
                 if update == 1:
                     s = ti.pow(self.par[0] / ti.max(n, 1.0), 1.0 / 3.0)
                     s = ti.min(ti.max(s, 0.8), 1.25)
                     hn = hp * s
-                    hn = ti.max(hn, self.par[4] * dxl[self.gas.lev_leaf[p]])    # optional floor
-                    hn = ti.min(hn, 0.5 * dxl[self.lmin[None]])                   # lists start at lmin
+                    hfl = self.par[4] * dxl[self.gas.lev_leaf[p]]
+                    hcp = 0.5 * dxl[self.lmin[None]]
+                    self.hfix[p] = ti.i8(0)
+                    if hn <= hfl or hn >= hcp:
+                        self.hfix[p] = ti.i8(1)
+                    hn = ti.max(hn, hfl)                    # floor (time step, clumps)
+                    hn = ti.min(hn, hcp)                    # lists start at lmin
                     self.h[p] = hn
                     self.slev[p] = ti.max(self._search_level(p), self.lmin[None])
 
@@ -240,15 +261,21 @@ class KPSPH:
             if self.rel[p] == 1:
                 rho = ti.max(self.rho[p], 1e-30)
                 s2 = 0.0
+                gam = 5.0 / 3.0
                 if self.gas.kp[p] > 0.5:
                     s2 = self.gas.w[p].dot(self.gas.w[p]) / 3.0
+                    # effective adiabatic index from the particle's own degrees of freedom:
+                    # zeta = 3 e / (|w|^2/2) internal ones, gamma = 1 + 2/(3 + zeta)
+                    et = 0.5 * self.gas.w[p].dot(self.gas.w[p])
+                    if et > 0:
+                        gam = 1.0 + 2.0 / (3.0 + 3.0 * ti.max(self.gas.e[p], 0.0) / et)
                     self.vn[p] = self.gas.v[p]; self.gas.vkp[p] = self.gas.v[p]
                     self.gas.rho_k[p] = rho * rho_unit
                 else:
                     s2 = self.gas.kmH * ti.max(self.gas.T_p[p], 2.7) * self.gas.npg(self.gas.f2[p], self.gas.fi[p])
                     self.vn[p] = self.gas.ubar[p]; self.gas.vkp[p] = self.gas.ubar[p]
-                self.pr[p] = s2 / rho
-                self.cs[p] = ti.sqrt(5.0 / 3.0 * s2)
+                self.pr[p] = s2 / (rho * self.omega[p])
+                self.cs[p] = ti.sqrt(gam * s2)
                 # enough neighbours for a pressure estimate; otherwise the particle streams
                 # freely (DSMC) until it has (kp_switch)
                 if self.cnt[p] >= 0.25 * self.par[0]:

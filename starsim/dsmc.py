@@ -70,6 +70,8 @@ class Gas:
         self.kp_ok = ti.field(ti.i8, n_max)           # mesh scheme 1: some level measures this particle's pressure reliably
         self.kp_req = ti.field(ti.i32, ())            # 1: kinetic pressure only where kp_ok (mesh scheme 1); 2: SPH pressure
         self.rho_k = ti.field(ti.f32, n_max)          # SPH density of kinetic-pressure particles [g/cm^3]
+        self.kp_sw = ti.field(ti.i8, n_max)           # SPH: switched on in the last kp_switch
+        self.kp_sw_E = ti.field(ti.f64, 2)            # SPH switch-on: energy dropped, random energy of the newcomers
         self.vkp = ti.Vector.field(3, ti.f32, n_max)  # SPH: bulk velocity when the pressure force was computed
         self.akp = ti.Vector.field(3, ti.f32, n_max)  # -div(Pi)/rho at the particle [(km/s)^2/AU]
         self.gkp = ti.Matrix.field(3, 3, ti.f32, n_max)   # d u_a / d x_b [(km/s)/AU]
@@ -717,7 +719,9 @@ class Gas:
         particles: their statistics cell's mean flow becomes the bulk velocity and the
         rest of their velocity the random velocity w.  Below rho_off they return to
         free streaming with v + w."""
+        self.kp_sw_E[0] = 0.0; self.kp_sw_E[1] = 0.0
         for p in range(self.n[None]):
+            self.kp_sw[p] = ti.i8(0)
             if self.m[p] > 0 and self.dt_lev[self.lev_stat[p]] > 0:
                 rc = self.rho_p[p]                      # statistics-cell density [g/cm^3]
                 okp = self.kp_req[None] == 0 or self.kp_ok[p] == 1
@@ -733,8 +737,11 @@ class Gas:
                         s2 = self.kmH * ti.max(self.T_p[p], 2.7) * self.npg(self.f2[p], self.fi[p])
                         wn = ti.sqrt(3.0 * s2) * self.iso()
                         dEb = 0.5 * (wv.dot(wv) - wn.dot(wn)) + ub.dot(wv)
-                        ti.atomic_add(self.kp_R[None], ti.cast(self.m[p] * dEb, ti.f64))
-                        ti.atomic_add(self.kp_Rp[2], ti.cast(self.m[p] * dEb, ti.f64))
+                        # returned to this step's newcomers only (kp_switch_fix), not to all
+                        # kinetic-pressure particles - that put it mostly into the hot core
+                        ti.atomic_add(self.kp_sw_E[0], ti.cast(self.m[p] * dEb, ti.f64))
+                        ti.atomic_add(self.kp_sw_E[1], ti.cast(0.5 * self.m[p] * wn.dot(wn), ti.f64))
+                        self.kp_sw[p] = ti.i8(1)
                         wv = wn
                     else:
                         ti.atomic_add(self.kp_R[None], ti.cast(self.m[p] * ub.dot(wv), ti.f64))
@@ -818,6 +825,26 @@ class Gas:
                     self.e[p] = e
                     # 4. isotropy
                     self.w[p] = ti.sqrt(ti.max(w2, 0.0)) * self.iso()
+
+    @ti.kernel
+    def _kp_sw_scale(self, sc: ti.f32):
+        for p in range(self.n[None]):
+            if self.kp_sw[p] == 1:
+                self.w[p] *= sc
+
+    def kp_switch_fix(self):
+        """SPH switch-on: the energy dropped when newcomers' velocities were split into the
+        cell's mean flow and its thermal speed (their sub-cell motions) goes back into the
+        random motion of the same newcomers.  Only what a floor holds back goes to kp_R."""
+        dE, Ew = self.kp_sw_E.to_numpy()
+        if Ew > 0 and dE != 0:
+            s2 = max(1.0 + dE / Ew, 0.25)
+            self._kp_sw_scale(float(np.sqrt(s2)))
+            rem = dE - (s2 - 1.0) * Ew
+            if rem != 0:
+                self.kp_R[None] = float(self.kp_R[None]) + rem
+                self.kp_Rp[2] = float(self.kp_Rp[2]) + rem
+        self.kp_sw_last = (float(dE), float(Ew))
 
     @ti.kernel
     def kp_clear(self):

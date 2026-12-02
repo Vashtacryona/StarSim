@@ -4,6 +4,38 @@ What changed, why, and how it was checked.  Newest first.  Status: **default** (
 every run), **opt-in** (needs a flag), **test only**.  Details and numbers are in
 NEXT_STEPS.md under the same dates; the owner's requirements are in PRINCIPLES.md.
 
+## 1 Dec 2026 (evening) - review by Gemini, checked and applied in part
+
+All within `--kp-method sph` (opt-in).
+* **Switch-on energy stays with the newcomers** (from the review, restructured).
+  Why: the energy dropped when a particle switches on (its velocity split into the
+  cell's mean flow and the cell's thermal speed) went to the global correction, which
+  scales every kinetic-pressure particle's w and so heated mostly the hot core
+  (+3 to +6% per big step in be_500k_sph).  Now it is returned to the particles that
+  switched on in that call.  The review's kernel looped over all particles inside an
+  `if` (Taichi runs that serially, on one GPU thread); the scale is now computed in
+  Python and applied by a parallel kernel.
+* **Edge of the region: a free-streaming particle's P dV term changes its own thermal
+  speed** about the cell's mean flow (from the review); only a floor goes to the
+  global correction.
+* **Grad-h factor Omega** in the pressure force and P dV heating (from the review,
+  modified).  With h following the local particle density, the heating must carry
+  1/Omega to match the change of the summed density.  Not applied (Omega = 1) where h
+  is held by its floor or cap, where it does not follow the density; the review's
+  version applied it everywhere.  Note: the review said omitting Omega breaks energy
+  conservation; here it does not (force and heating use the same factor, so the pair
+  sums still cancel) - it affects how accurately heating follows compression.
+* **Sound speed uses the particle's own adiabatic index**, gamma = 1 + 2/(3 + 3e/(|w|^2/2)),
+  instead of 5/3.  Affects only the pair viscosity and the time step (5/3 was ~9%
+  too high, i.e. conservative).  The review's formula had 2e instead of 3e.
+* Not done: running the internal-energy exchange at every leaf step instead of the
+  statistics level's step (review item 3).  The lag is one statistics step, short
+  compared with the compression time; to be measured before changing.
+Checks: static gas energy 1e-7 and glass-like (unchanged); dense ball in pressure
+balance isotropic, surface quiet (|v_r| < 0.005 km/s), energy 7.5e-5 over 54 steps
+with gas leaving the free outer edge; tools/t_eq.py interface case: Etot flat at
+3.7e-5 |Egrav|, global correction per big step 8e-4 -> 2e-4.  CPU only.
+
 ## 1 Dec 2026
 
 * **SPH kinetic pressure: pair forces act on both particles at the edge of the
@@ -24,8 +56,8 @@ NEXT_STEPS.md under the same dates; the owner's requirements are in PRINCIPLES.m
 * **Particles can switch into the SPH mode below 1e-14 g/cm^3** (bug fix).  The
   neighbour lists only took free-streaming particles above 1e-14, so a lower
   `--kinetic-pressure` threshold never switched anything on.
-* Open problem, not fixed: the global energy correction is +3 to +6% per big step
-  while particles switch on; it conserves energy but gives it mostly to the hot core.
+* Open problem (addressed the same evening, above): the global energy correction was
+  +3 to +6% per big step while particles switched on, given mostly to the hot core.
 
 ## 29 Nov 2026
 

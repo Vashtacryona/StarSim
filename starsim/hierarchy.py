@@ -289,6 +289,8 @@ class Hierarchy:
         if self.kp_on:
             self.kp_setup()
             self.gas.kp_switch()
+            if self.kp_scheme == 2:
+                self.gas.kp_switch_fix()
         self.gas.pair_by_cell(len(self.levels) * self.M ** 3)
         self.gas.collide_pairs(0.0, 2, 0.0)
         if self.kp_on:
