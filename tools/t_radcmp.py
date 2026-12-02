@@ -26,12 +26,19 @@ dt_rad = cfg.get('rad_every', 4) * float(np.nanmin(dts)) * yr
 n = g.n[None]
 saved = ([l.E.to_numpy() for l in H.levels], [l.Td.to_numpy() for l in H.levels],
          [l.tally.to_numpy() for l in H.levels], g.v.to_numpy(), g.e.to_numpy())
+# H.L_out (luminosity that escaped in the previous solve) sets the thin levels' field, the
+# top thick level's boundary condition; H.k_thick which levels are thick.  Both carry over
+# from solve to solve.  RESTORE_LOUT=0: do not restore them (the old, history-dependent test)
+saved_H = (float(H.L_out), int(H.k_thick))
+RESTORE_LOUT = _o.environ.get('RESTORE_LOUT', '1') == '1'
 
 
 def restore():
     for l, E, Td, t in zip(H.levels, *saved[:3]):
         l.E.from_numpy(E); l.Td.from_numpy(Td); l.tally.from_numpy(t)
     g.v.from_numpy(saved[3]); g.e.from_numpy(saved[4])
+    if RESTORE_LOUT:
+        H.L_out, H.k_thick = saved_H
 
 
 def solve(fast):
@@ -89,3 +96,19 @@ for r in range(4):
           f"max field diff {mx:.1e}", flush=True)
 A3 = solve(False)
 print(f"   default after them: q {A3['q']:+.6e} (|A3-A|/|A| {abs(A3['q']-A['q'])/abs(A['q']):.1e})", flush=True)
+
+# convergence: are both within the solver tolerance of the true solution?  Reference = the
+# default solver converged to rtol 1e-6; then both solvers at the run's tolerance and tighter.
+from starsim import grid as _g
+rt0 = _g.Mesh.rtol
+_g.Mesh.rtol = 1e-6
+Ref = solve(False)
+print(f"reference (default, rtol 1e-6): q {Ref['q']:+.6e}, {Ref['it']} iterations", flush=True)
+for rt in (rt0, 1e-4, 1e-5):
+    _g.Mesh.rtol = rt
+    for name, fast in (("default", False), ("packed", True)):
+        X = solve(fast)
+        mx = max(m for (_, m, _, _, _) in fielddiff(X, Ref))
+        print(f"   rtol {rt:.0e} {name:7s}: q {X['q']:+.6e} (vs reference {abs(X['q']-Ref['q'])/abs(Ref['q']):.1e}), "
+              f"max field diff {mx:.1e}, {X['it']} it, {X['t']*1e3:.0f} ms", flush=True)
+_g.Mesh.rtol = rt0

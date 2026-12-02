@@ -512,7 +512,8 @@ def default_config(a):
                 max_split=a.max_split if a.max_split is not None else 256.0,
                 coll_f=a.low_conduction or 0.0, kp_rho=a.kinetic_pressure or 0.0,
                 kp_split=a.kp_split or 0.0, kp_method=a.kp_method or "mesh", kp_ngb=a.kp_ngb or 64,
-                sph_nlist=a.sph_nlist == "on", sph_relax=a.sph_relax if a.sph_relax is not None else 3)
+                sph_nlist=a.sph_nlist == "on", sph_relax=a.sph_relax if a.sph_relax is not None else 3,
+                rad_rtol=a.rad_rtol if a.rad_rtol is not None else 1e-3)
 
 
 def main(argv=None):
@@ -605,6 +606,12 @@ def main(argv=None):
                     help="no hierarchical time steps: every particle steps with the finest level's step")
     ap.add_argument("--max-rung", type=int, default=6,
                     help="hierarchical time steps: coarsest step at most 2^this x the finest; default 6")
+    ap.add_argument("--rad-rtol", type=float, default=None,
+                    help="convergence tolerance of the implicit radiation solve (largest relative residual; "
+                         "default 1e-3).  At 1e-3 the gas-radiation exchange of a solve is off by ~0.5-0.9%% "
+                         "and not reproducible to better than ~0.4%%; 1e-4: ~0.1%% (twice the iterations).  "
+                         "With --fast-radiation, 1e-4 is still faster than the default solver at 1e-3.  "
+                         "Kept by the run once set; can be changed when resuming")
     ap.add_argument("--rad-every", type=int, default=4,
                     help="solve the (implicit) radiation every N steps with the accumulated time step")
     ap.add_argument("--rad-solver", default="jacobi", choices=["jacobi", "mg"],
@@ -639,6 +646,7 @@ def main(argv=None):
         if a.kp_ngb is not None: cfg["kp_ngb"] = a.kp_ngb
         if a.sph_nlist is not None: cfg["sph_nlist"] = a.sph_nlist == "on"
         if a.sph_relax is not None: cfg["sph_relax"] = a.sph_relax
+        if a.rad_rtol is not None: cfg["rad_rtol"] = a.rad_rtol
         if a.cfl is not None: cfg["cfl"] = a.cfl
         if a.ff_frac is not None: cfg["ff_frac"] = a.ff_frac
         if a.split: cfg["split_factor"] = a.split_factor
@@ -676,6 +684,11 @@ def main(argv=None):
         json.dump(cfg, open(os.path.join(out, "config.json"), "w"), indent=1)
         sim = Simulation(cfg)
     sim.H.safe_mode = not a.experimental_fast
+    rr = float(cfg.get("rad_rtol", 1e-3) or 1e-3)
+    from . import grid as _grid
+    _grid.Mesh.rtol = rr                       # used by both radiation solvers (levs[0].rtol)
+    if rr != 1e-3:
+        print(f"radiation solve tolerance {rr:g} (default 1e-3)")
     sim.H.fast_radiation = bool(a.fast_radiation)
     sim.H.robust_dt = bool(a.robust_dt)
     cf = float(cfg.get("coll_f", 0.0) or 0.0)

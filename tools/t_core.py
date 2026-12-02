@@ -8,7 +8,8 @@
 #      2 switching, 3 P dV heating booked, 4 gravity work) per big step
 # Setup of the kinetic-pressure mode copied from run.py main().
 #   env CKPT_RUN (folder with config.json), CKPT_FILE, STARSIM_ARCH=cuda, CFLX (scales cfl, ff_frac),
-#       SPH_NLIST=1 (--sph-nlist on), RADEVERY (radiation every N substeps)
+#       SPH_NLIST=1 (--sph-nlist on), RADEVERY (radiation every N substeps),
+#       FASTRAD=1 (--fast-radiation), RADRTOL (--rad-rtol)
 #   python tools\t_core.py NBIG
 import os as _o, sys as _s
 _s.path.insert(0, _o.path.dirname(_o.path.dirname(_o.path.abspath(__file__))))   # project root
@@ -36,6 +37,11 @@ H.kp_scheme = {'mesh': 0, 'mesh-checked': 1, 'sph': 2}[cfg['kp_method']]; H.kp_n
 assert H.kp_scheme == 2, "t_core.py is for --kp-method sph"
 H.sph_nlist = _o.environ.get('SPH_NLIST', '0') == '1'      # env SPH_NLIST=1: --sph-nlist on
 H.sph_relax = int(_o.environ.get('SPH_RELAX', '3'))        # env SPH_RELAX: --sph-relax N
+H.fast_radiation = _o.environ.get('FASTRAD', '0') == '1'    # env FASTRAD=1: --fast-radiation
+if _o.environ.get('RADRTOL'):                               # env RADRTOL: --rad-rtol
+    from starsim import grid as _gm
+    _gm.Mesh.rtol = float(_o.environ['RADRTOL'])
+print("fast radiation:", H.fast_radiation, " radiation tolerance:", _o.environ.get('RADRTOL', '1e-3'), flush=True)
 print("SPH neighbour list:", H.sph_nlist, " relax passes:", H.sph_relax, flush=True)
 # --- what advance() does before its first step (particle locals, kinetic-pressure set-up)
 H.deposit(); H.gravity()

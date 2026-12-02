@@ -4,6 +4,43 @@ What changed, why, and how it was checked.  Newest first.  Status: **default** (
 every run), **opt-in** (needs a flag), **test only**.  Details and numbers are in
 NEXT_STEPS.md under the same dates; the owner's requirements are in PRINCIPLES.md.
 
+## 2 Dec 2026 (evening) - radiation solver tolerance; --fast-radiation validated
+
+* **`--fast-radiation` (packed solver, radpack.py) has no bug.**  The earlier verdict
+  "results differ by 0.4% in some program runs" (below) was wrong: the DEFAULT solver
+  does the same.  At the run's tolerance (largest relative residual 1e-3) a solve is not
+  converged well enough to be reproducible: from one restored state the default solver
+  gave gas->radiation 1.06547e-2 in one call and 1.06964e-2 in the next (both solvers
+  flip between these two values; float round-off decides).  The converged answer
+  (tolerance 1e-6) is 1.06058e-2.  Checks (tools/t_radop.py, tools/t_radcmp.py, GPU,
+  ckpt 16787):
+  * operators identical: same rhs and starting vector (bit-identical), diagonal and A x
+    within 3e-7, the packed kernels' dot products and max residual equal numpy's;
+  * at tolerance 1e-4 and 1e-5 both solvers agree with each other (q within 1e-6) and
+    with the converged answer (1e-3 and 3e-5 off);
+  * radbench --compare now judges agreement on converged solves (1e-5) and restores the
+    previous solve's escaped luminosity H.L_out and H.k_thick (they carry over between
+    solves): field within 6e-6, velocities 5e-7 km/s - "the packed solver agrees".
+  * a different explanation tried first (H.L_out not restored) was not the cause.
+* **Accuracy found on the way:** at the default tolerance 1e-3 each radiation solve's
+  gas-radiation exchange is off by 0.5-0.9% (and the gas heating of that solve by up to
+  ~5% between the two round-off branches).  Error per solve vs tolerance: 1e-3 0.5-0.9%,
+  1e-4 0.10%, 1e-5 0.003%.  Cost per solve (default / packed): 1e-3 2.9-3.3 / 0.73-0.78 s,
+  1e-4 6.3-7.1 / 1.6-1.9 s, 1e-5 11-20 / 2.6-3.4 s.  The packed solver at 1e-4 is faster
+  than the default at 1e-3 and 8x more accurate.  Whether the 1e-3 error matters over a
+  run (each solve warm-starts from the last) is not yet measured.
+* **New `--rad-rtol` flag** (default 1e-3, unchanged; stored, changeable on resume).
+* **Whole run with --fast-radiation** (t_core.py from ckpt 16787, --sph-nlist on, cfl
+  0.25, 3 big steps of ~2.2 yr): T_c 416/432/438 K and rho_c identical to the default
+  solver; energy drift, kp_fix, jets unchanged.  Wall per big step: default solver
+  120-123 s (~66 yr/h); packed, tolerance 1e-3: 86-88 s (~93 yr/h); packed, 1e-4:
+  100-110 s (~77 yr/h).  Over these 7 yr the 1e-3 vs 1e-4 difference did not show in
+  T_c or rho_c.  Recommended: --fast-radiation --rad-rtol 1e-4 (more accurate than
+  before and still faster than the default solver at 1e-3); --rad-rtol 1e-3 for the
+  most speed.  Versus the morning (8.5 yr/h): ~9x (1e-4) / ~11x (1e-3).
+* New tests: tools/t_radop.py (operators and reductions of both solvers), t_radcmp.py
+  (tolerance comparison, full state restore); t_core.py takes FASTRAD=1, RADRTOL.
+
 ## 2 Dec 2026 (afternoon) - SPH neighbour list (opt-in speed-up)
 
 * **`--sph-nlist on|off`** (opt-in, default off; stored in config.json, can be changed
@@ -71,8 +108,10 @@ NEXT_STEPS.md under the same dates; the owner's requirements are in PRINCIPLES.m
   GPU memory with the list: rows 187k x 320 slots (240 MB), ordered positions (144 MB),
   flags.  Measured: 2.39 GB of 3 GB on the GTX 1050 during a 540k-particle test with the
   list on (so never run a second GPU job next to such a run).
-* **`--fast-radiation` has a bug - do not use** (radbench --compare, and the sharper new
-  test tools/t_radcmp.py).  4-5x faster per solve (740-870 vs 3200-3900 ms, same 336 CG
+* **[CORRECTED later the same day, see "radiation solver tolerance" above: the packed
+  solver has no bug; the default solver itself is not reproducible at its tolerance.]**
+  Original note: **`--fast-radiation` has a bug - do not use** (radbench --compare, and
+  the sharper new test tools/t_radcmp.py).  4-5x faster per solve (740-870 vs 3200-3900 ms, same 336 CG
   iterations), but its result is not reproducible between program runs: in one run its
   solves matched the default to 1e-6 (the default's own scatter is 1e-7 in the totals,
   7e-6 per cell); in two other runs from the same checkpoint every packed solve gave

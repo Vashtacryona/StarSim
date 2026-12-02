@@ -449,9 +449,14 @@ step of 1.4-1.5 yr: 8.5 yr per wall hour.
     whole run [yr/h]      8.5 | 18.5 | 34 (list 636 ms) | 58 (+cfl 0.25) | ~66 (final)
   Not worth it / not working: 1 smoothing-length pass instead of 3 (slower: more
   overflows); spatially ordered density/force passes (slower); --rad-every 8 (+7% only,
-  optional); --fast-radiation (bug: results differ by 0.4% in some program runs; see
-  CHANGELOG); Verlet list across substeps (the relevant-particle set changes at the
+  optional); Verlet list across substeps (the relevant-particle set changes at the
   region's edge nearly every substep, so it could not stay exact).
+  --fast-radiation: first judged buggy, then found correct (2 Dec evening, CHANGELOG):
+  the default solver is not reproducible to better than ~0.4% at its tolerance 1e-3.
+  With it: ~93 yr/h (tolerance 1e-3) or ~77 yr/h (1e-4, 8x more accurate per solve).
+  Open: does the 1e-3 radiation tolerance (0.5-0.9% error per solve, ~5% in the gas
+  heating of a solve) bias the core's thermal track over hundreds of years?  Compare a
+  long stretch at 1e-3 and 1e-4 (now cheap with the packed solver).
   What is left per substep (~1000 ms at cfl 0.25): radiation ~35-45%, SPH ~25-35%,
   collisions + deposit + heating + gravity + kicks ~30%.  Next candidates: fix the packed
   radiation solver (up to ~1.4x); the remaining SPH fall-backs and passes; the collision

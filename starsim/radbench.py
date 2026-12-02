@@ -16,7 +16,9 @@ overhead-bound (fewer, larger kernels help; a faster GPU does not).
 
 instead solves the same radiation step with the default solver and with the
 packed one (--fast-radiation), from identical states, and reports the time of
-each and the largest difference between their results.
+each (at the run's tolerance) and the largest difference between their results
+(both converged to tolerance 1e-5: at the run's tolerance either solver's result
+depends on float round-off at the ~0.4% level, see CHANGELOG 2 Dec).
 
 Run it while the main run is paused or stopped: two programs sharing the GPU
 distort each other's timings.
@@ -172,19 +174,36 @@ def main():
 def compare(sim, H, dt_rad, solves):
     import taichi as ti
     g = sim.gas
+    from . import grid as _g
     saved = ([l.E.to_numpy() for l in H.levels], [l.Td.to_numpy() for l in H.levels],
              [l.tally.to_numpy() for l in H.levels], g.v.to_numpy(), g.e.to_numpy())
+    saved_H = (float(H.L_out), int(H.k_thick))
 
     def restore():
         for l, E, Td, t in zip(H.levels, *saved[:3]):
             l.E.from_numpy(E); l.Td.from_numpy(Td); l.tally.from_numpy(t)
         g.v.from_numpy(saved[3]); g.e.from_numpy(saved[4])
+        H.L_out, H.k_thick = saved_H
 
+    # Agreement is judged on converged solves (tolerance 1e-5): at the run's tolerance (1e-3)
+    # an unconverged solve's result depends on float round-off at the ~0.4% level for EITHER
+    # solver (two solves of the default solver from the same state can differ by that much),
+    # which is not a difference between the solvers (checked 2 Dec, tools/t_radcmp.py).
+    rt_run = _g.Mesh.rtol
+    tt = {}
+    for name, fast in (("default", False), ("packed", True)):
+        H.fast_radiation = fast
+        restore(); H.radiation(dt_rad); ti.sync()                # warm-up / compile
+        restore(); ti.sync(); t0 = time.perf_counter()
+        it = H.radiation(dt_rad); ti.sync()
+        tt[name] = (time.perf_counter() - t0, it)
+        print(f"   {name:8s} at the run's tolerance {rt_run:g}: {1000 * tt[name][0]:7.0f} ms per solve, {it} CG iterations",
+              flush=True)
+    _g.Mesh.rtol = 1e-5
+    print("agreement, both solved to tolerance 1e-5:", flush=True)
     res = {}
     for name, fast in (("default", False), ("packed", True)):
         H.fast_radiation = fast
-        restore(); print(f"{name}: compiling ...", flush=True)
-        H.radiation(dt_rad); ti.sync()                           # warm-up / compile
         times = []
         for _ in range(solves):
             restore(); ti.sync(); t0 = time.perf_counter()
@@ -202,9 +221,10 @@ def compare(sim, H, dt_rad, solves):
         a_, b_ = A["E"][j][unc], B["E"][j][unc]
         worst = max(worst, float(np.max(np.abs(a_ - b_) / np.maximum(np.abs(a_), 1e-30))))
     dv = float(np.abs(A["v"] - B["v"]).max())
+    _g.Mesh.rtol = rt_run
     print(f"\n   largest relative difference in the radiation field: {worst:.1e}")
     print(f"   largest difference in a particle velocity: {dv:.1e} km/s")
-    print(f"   speed-up: {A['t'] / B['t']:.1f}x")
+    print(f"   speed-up at the run's tolerance: {tt['default'][0] / tt['packed'][0]:.1f}x")
     ok = worst < 1e-3 and np.isfinite(worst) and dv < 1e-3
     print("\nverdict: " + ("the packed solver agrees; use --fast-radiation" if ok else
                            "the solvers DISAGREE: do not use --fast-radiation, please report this"))

@@ -85,7 +85,10 @@ Run from the project root; all take `STARSIM_ARCH=cuda` to use the GPU (default 
 * t_core.py, t_speed.py, t_grid.py take env SPH_NLIST=1; t_core.py also SPH_RELAX,
   RADEVERY, CFLX.
 * t_radcmp.py - radiation step from one state: default solver twice and packed
-  (--fast-radiation) several times; shows the packed solver's discrepancy.
+  (--fast-radiation) several times, then both at tolerances 1e-3/1e-4/1e-5 against a
+  1e-6 reference.  t_radop.py - both solvers' operators and CG reductions compared.
+* python -m starsim.radbench RUN --compare - packed vs default (agreement judged on
+  converged solves).
 * t_speed.py NBIG - from a checkpoint: time-step limits per level, profile per substep
   (SPH stages timed separately), SPH candidates scanned per particle.  NBIG=0: just the
   tables (~1 min).  Never profile with `--resume` on a folder whose checkpoints you
@@ -150,11 +153,13 @@ Run from the project root; all take `STARSIM_ARCH=cuda` to use the GPU (default 
   Speed: ~9 simulated yr per wall hour at the end; 86% of it was the SPH neighbour
   search (NEXT_STEPS.md "Speed profile").  `--sph-nlist on` (opt-in, 2 Dec) does the
   search once per evaluation into a tuned neighbour list: exact (tools/t_nlist.py),
-  SPH 10x faster.  With cfl 0.25 the run does ~66 yr/h instead of 8.5 (~7.8x).
-  Recommended to continue the run:
-  `python -m starsim.run --resume runs\be_500k_sph2 --sph-nlist on --cfl 0.25 --ff-frac 0.0167`
-  (optional `--rad-every 8`, +7%).  Do NOT use `--fast-radiation`: its results differ by
-  ~0.4% in some program runs (tools/t_radcmp.py; CHANGELOG 2 Dec).
+  SPH 10x faster.  With cfl 0.25 and the packed radiation solver the run does ~77 yr/h
+  (tolerance 1e-4) or ~93 yr/h (1e-3) instead of 8.5.  Recommended to continue the run:
+  `python -m starsim.run --resume runs\be_500k_sph2 --sph-nlist on --cfl 0.25 --ff-frac 0.0167 --fast-radiation --rad-rtol 1e-4`
+  (`--fast-radiation` is a per-invocation flag: give it on every resume.)  It was
+  validated on 2 Dec (agrees with the default solver to 6e-6 when both are converged);
+  an earlier note calling it buggy was wrong - the default solver is itself only
+  reproducible to ~0.4% at its tolerance 1e-3 (CHANGELOG 2 Dec evening).
   GPU memory with the list: ~2.4 of 3 GB.
 * Then: (a) measure whether running the internal-energy exchange at every leaf step
   matters (review item 3, CHANGELOG); (b) GPU-run t_jets/t_eq variants; (c) second
