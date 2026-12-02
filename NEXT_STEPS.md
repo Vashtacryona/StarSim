@@ -404,3 +404,70 @@ Suggested changes (not made):
 Practical limit: 9 simulated yr per wall hour at the end (12 levels, 56k kinetic-pressure
 particles, ~10 min per big step of ~1.4 yr).  Following the first core to the second
 collapse at this speed would take days to weeks of GPU time.
+
+## Speed profile of the first-core phase (2 Dec, tools/t_speed.py)
+From ckpt 16787 (be_500k_sph2 final, rho_c 2.9e-10), GPU, 2 big steps (output in
+runs/be_500k_sph2_keep/t_speed_16787.txt).  4.6-5.0 s per substep, 127 substeps per big
+step of 1.4-1.5 yr: 8.5 yr per wall hour.
+* Time step is NOT the problem.  Finest level (55k particles, nearly all kinetic
+  pressure): SPH cfl h/v_sig 0.023 yr, free-fall 0.036, cell Courant 0.040 - all within
+  2x.  Coarser levels are Courant-limited at 0.09 yr and up.  --robust-dt would not help
+  (the finest level is not set by a fast outlier).
+* Cost per substep (ms): kinetic pressure (SPH) 3990 = 86%; radiation 360-470 (8-10%,
+  264 CG iterations at most); collisions 100-120; heating/cooling 57-140; deposit 56;
+  gravity 40; kick+drift 9-55; splitting 10-15; refine 0-145.
+  Inside the SPH: _density 715 ms per call x 4 calls (3 relaxation passes + 1) = 2860;
+  _forces 1110; everything else (_mark, _count, _scan, _scatter, _state) < 15.
+* Why the SPH is slow: each relevant particle scans the 27 cells of the finest grid
+  whose cells are >= 2h.  Cells come in powers of two, so most of the volume scanned is
+  outside the kernel.  Candidates per particle: median 1406, mean 3693, 90% 3558, for a
+  median of 64 neighbours found (2.3e8 pair checks per pass, ~98% wasted).  By search
+  level: L10 (0.45 AU cells) 38,640 particles, 2h/cell 0.68, 1307 candidates; L9
+  10,121 / 2175; L7 1232 / 16,956 and L8 1152 / 7352 (edge particles with large h whose
+  coarse cells contain the whole core).  27k particles miss the next finer grid by < 30%.
+* Options, estimated (none implemented):
+  1. Neighbour list built once per substep (radius 2h x skin, skin covering the h change
+     of the relaxation passes, capped at x1.25 per pass), then the density passes and the
+     force pass loop over the list only.  Same pairs as now -> forces identical up to
+     float summation order, so it can be checked exactly against the current code.
+     Estimate: SPH 3990 -> ~1000-1200 ms, overall ~2.5-3x.
+  2. relax_passes 3 -> 1 (h from the previous substep is already close): saves 2 of 5
+     scans (~1.4 s, ~1.45x) on its own; changes h slightly, needs the energy tests.
+  3. --cfl 0.25 --ff-frac 0.02 (from the Gemini review): all limits scale together,
+     ~1.67x; needs t_core.py CFLX=1.67 for energy/kp_fix and a check of the dynamics.
+  4. --fast-radiation (exists, opt-in): at most ~1.1x here (radiation 8-10%); check with
+     starsim/radbench.py first.
+  Deposit / collision-cell scans / particle locals together ~3%: not worth it now.
+* Option 1 done the same day: --sph-nlist (CHANGELOG 2 Dec afternoon).  Exact (same
+  pairs), whole run 2.1x faster (8.5 -> 18.5 yr per hour at rho_c 3e-10); after tuning
+  the list (5x5x5..9x9x9 build blocks, cell-ordered positions, spatially ordered build,
+  radius 2.2h, 320 slots) the SPH evaluation is 384 ms vs 3960 (10.3x).  With cfl 0.25 /
+  ff 0.0167: ~66 yr per hour, ~7.8x the starting speed.  Measured, all from ckpt 16787:
+    SPH evaluation [ms]   cell search 3960 | list v1 1573 | +5^3 build 1207 | +320 slots
+                          1042 | +ordered positions 734 | +ordered build 636 | +skin 1.1,
+                          k<=4: 384
+    whole run [yr/h]      8.5 | 18.5 | 34 (list 636 ms) | 58 (+cfl 0.25) | ~66 (final)
+  Not worth it / not working: 1 smoothing-length pass instead of 3 (slower: more
+  overflows); spatially ordered density/force passes (slower); --rad-every 8 (+7% only,
+  optional); --fast-radiation (bug: results differ by 0.4% in some program runs; see
+  CHANGELOG); Verlet list across substeps (the relevant-particle set changes at the
+  region's edge nearly every substep, so it could not stay exact).
+  What is left per substep (~1000 ms at cfl 0.25): radiation ~35-45%, SPH ~25-35%,
+  collisions + deposit + heating + gravity + kicks ~30%.  Next candidates: fix the packed
+  radiation solver (up to ~1.4x); the remaining SPH fall-backs and passes; the collision
+  cell scan over all levels (pair_by_cell 75 ms).
+  Ideas checked against this profile (Gemini, 2 Dec):
+  * "SPH only for particles on due rungs, 4-8x": does not apply here - 54,863 of the
+    56,150 kinetic-pressure particles are on the finest level (rung 0, due every
+    substep); and hierarchy.kp_forces deliberately refreshes all levels (stale pressure
+    against fresh gravity pumped energy into the core's oscillations).
+  * Verlet list (keep the list for several substeps, rebuild when a particle has moved
+    half the skin): exact if done right, but the neighbour set includes free-streaming
+    edge particles moving at their thermal speed, and splitting (every 5 substeps),
+    switching and compaction change the particle set - each must force a rebuild.
+    Worth it only if the build dominates (see the profile with --sph-nlist below).
+  * Morton sort of the relevant particles (memory locality), 5x5x5 search on the next
+    finer level when its cells are >= h (fewer candidates in the build, and a level for
+    the 1078 particles that now fall back), --fast-radiation, --rad-every, cfl 0.25:
+    each separate, opt-in, tested.  Floor without the SPH: radiation ~400 + rest ~300
+    ms per substep, so ~6.5x is the limit from the SPH alone.

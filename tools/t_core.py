@@ -7,7 +7,8 @@
 #     (0 floors of kinetic-pressure particles, 1 edge particles + relaxation,
 #      2 switching, 3 P dV heating booked, 4 gravity work) per big step
 # Setup of the kinetic-pressure mode copied from run.py main().
-#   env CKPT_RUN (folder with config.json), CKPT_FILE, STARSIM_ARCH=cuda, CFLX (scales cfl, ff_frac)
+#   env CKPT_RUN (folder with config.json), CKPT_FILE, STARSIM_ARCH=cuda, CFLX (scales cfl, ff_frac),
+#       SPH_NLIST=1 (--sph-nlist on), RADEVERY (radiation every N substeps)
 #   python tools\t_core.py NBIG
 import os as _o, sys as _s
 _s.path.insert(0, _o.path.dirname(_o.path.dirname(_o.path.abspath(__file__))))   # project root
@@ -20,6 +21,8 @@ cfg = json.load(open(_o.path.join(run, 'config.json'))); cfg.update(arch=ARCH, p
 if _o.environ.get('CFLX'):                       # scale cfl and ff_frac (time-integration error test)
     cfg.update(cfl=cfg['cfl'] * float(_o.environ['CFLX']), ff_frac=cfg['ff_frac'] * float(_o.environ['CFLX']))
     print(f"cfl {cfg['cfl']:g}, ff_frac {cfg['ff_frac']:g}", flush=True)
+if _o.environ.get('RADEVERY'):                   # radiation solved every N substeps (run default 4)
+    cfg['rad_every'] = int(_o.environ['RADEVERY']); print(f"rad_every {cfg['rad_every']}", flush=True)
 ck = _o.environ.get('CKPT_FILE') or sorted(glob.glob(_o.path.join(run, 'checkpoints', 'ckpt_*.npz')))[-1]
 print("checkpoint", ck, flush=True)
 sim = Simulation(cfg, state=dict(np.load(ck))); H = sim.H; g = sim.gas
@@ -31,6 +34,9 @@ g.kp_lev[None] = 0
 ks = float(cfg.get('kp_split', 0.0) or 0.0); g.kp_msplit[None] = ks * float(sim.m0) if ks > 0 else 0.0
 H.kp_scheme = {'mesh': 0, 'mesh-checked': 1, 'sph': 2}[cfg['kp_method']]; H.kp_ngb = int(cfg.get('kp_ngb', 64))
 assert H.kp_scheme == 2, "t_core.py is for --kp-method sph"
+H.sph_nlist = _o.environ.get('SPH_NLIST', '0') == '1'      # env SPH_NLIST=1: --sph-nlist on
+H.sph_relax = int(_o.environ.get('SPH_RELAX', '3'))        # env SPH_RELAX: --sph-relax N
+print("SPH neighbour list:", H.sph_nlist, " relax passes:", H.sph_relax, flush=True)
 # --- what advance() does before its first step (particle locals, kinetic-pressure set-up)
 H.deposit(); H.gravity()
 R_, off = H.random_lattice()

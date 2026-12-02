@@ -80,6 +80,16 @@ Run from the project root; all take `STARSIM_ARCH=cuda` to use the GPU (default 
 * t_core.py NBIG - from a first-core checkpoint with SPH kinetic pressure (default: latest
   in runs\be_500k_sph2_keep): viscous vs P dV heating by radius, axis-jet measure, then
   NBIG big steps with dEtot, kp_fix and its parts kp_Rp.  env CKPT_RUN, CKPT_FILE, CFLX.
+* t_nlist.py - --sph-nlist check: same state, cell search twice vs list; PASS if the
+  list differs from the cell search no more than the cell search from itself.
+* t_core.py, t_speed.py, t_grid.py take env SPH_NLIST=1; t_core.py also SPH_RELAX,
+  RADEVERY, CFLX.
+* t_radcmp.py - radiation step from one state: default solver twice and packed
+  (--fast-radiation) several times; shows the packed solver's discrepancy.
+* t_speed.py NBIG - from a checkpoint: time-step limits per level, profile per substep
+  (SPH stages timed separately), SPH candidates scanned per particle.  NBIG=0: just the
+  tables (~1 min).  Never profile with `--resume` on a folder whose checkpoints you
+  want to keep: a resumed run keeps only its newest three.
 * Older: t_cond.py (heat conduction of a hot ball), t_kp3d.py, t_kpgrad.py, t_kpdiag.py,
   t_track.py, t_eleak.py, t_eops.py, proto_kp.py (1-D prototype).  Some point at run
   folders from the original sandbox (runs/be3, runs/kpgpu).
@@ -119,6 +129,7 @@ Run from the project root; all take `STARSIM_ARCH=cuda` to use the GPU (default 
      energy drift).  Kept for comparison only.
    * `--kp-method mesh-checked`: test only.
    * `--kp-method sph` (experimental, current): measured among ~64 neighbours, pair forces.
+     `--sph-nlist on`: same results, neighbour search once per evaluation (faster).
      Without gravity: energy 1e-7, no grid pattern.  With gravity: validated on the GPU
      through the first core (be_500k_sph2, 2 Dec): no energy rise, no axis jets.
    Switch-on: a particle's velocity is split into the cell's mean flow and the cell's
@@ -136,7 +147,15 @@ Run from the project root; all take `STARSIM_ARCH=cuda` to use the GPU (default 
 * Open: Etot falls ~5e37 erg/yr in the core phase (1.7e-3 |Egrav| over the run); not
   time-step error (cfl halved: same rate); suspected gravity at level boundaries.
   T_c/reference in the log is the wrong yardstick (proposed replacement in NEXT_STEPS).
-  Speed: ~9 simulated yr per wall hour at the end.
+  Speed: ~9 simulated yr per wall hour at the end; 86% of it was the SPH neighbour
+  search (NEXT_STEPS.md "Speed profile").  `--sph-nlist on` (opt-in, 2 Dec) does the
+  search once per evaluation into a tuned neighbour list: exact (tools/t_nlist.py),
+  SPH 10x faster.  With cfl 0.25 the run does ~66 yr/h instead of 8.5 (~7.8x).
+  Recommended to continue the run:
+  `python -m starsim.run --resume runs\be_500k_sph2 --sph-nlist on --cfl 0.25 --ff-frac 0.0167`
+  (optional `--rad-every 8`, +7%).  Do NOT use `--fast-radiation`: its results differ by
+  ~0.4% in some program runs (tools/t_radcmp.py; CHANGELOG 2 Dec).
+  GPU memory with the list: ~2.4 of 3 GB.
 * Then: (a) measure whether running the internal-energy exchange at every leaf step
   matters (review item 3, CHANGELOG); (b) GPU-run t_jets/t_eq variants; (c) second
   collapse.  Later: magnetic fields - plan agreed in outline (SPMHD on the SPH particles,

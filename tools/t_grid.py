@@ -18,6 +18,7 @@ H=Hierarchy(g, N=NG, L=32.0, max_levels=max(NL,1), radiation=False, gravity=Fals
 for k in range(1,NL):
     H.add_level(o=np.array([NG//4, NG//4, NG//4]) if os.environ.get('BOXC') else np.array([NG//4+1, NG//4, NG//4-1]))
 H.kp_scheme=int(os.environ.get('KPSCHEME','0')); H.kp_nmin=float(os.environ.get('KPNMIN','8'))
+H.sph_nlist=os.environ.get('SPH_NLIST','0')=='1'     # with KPSCHEME=2: --sph-nlist on
 lo=np.array(H.root.lo_f[None]); c=lo+16.0
 rng=np.random.default_rng(0)
 x=(c+(rng.random((n,3))-0.5)*24.0)

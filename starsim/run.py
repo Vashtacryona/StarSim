@@ -511,7 +511,8 @@ def default_config(a):
                 jeans_particles=a.jeans_particles if a.jeans_particles is not None else 1000.0,
                 max_split=a.max_split if a.max_split is not None else 256.0,
                 coll_f=a.low_conduction or 0.0, kp_rho=a.kinetic_pressure or 0.0,
-                kp_split=a.kp_split or 0.0, kp_method=a.kp_method or "mesh", kp_ngb=a.kp_ngb or 64)
+                kp_split=a.kp_split or 0.0, kp_method=a.kp_method or "mesh", kp_ngb=a.kp_ngb or 64,
+                sph_nlist=a.sph_nlist == "on", sph_relax=a.sph_relax if a.sph_relax is not None else 3)
 
 
 def main(argv=None):
@@ -572,6 +573,15 @@ def main(argv=None):
                          "no grid (experimental, recommended).  Kept by the run once set")
     ap.add_argument("--kp-ngb", type=int, default=None,
                     help="with --kp-method sph: neighbours inside a particle's kernel (default 64)")
+    ap.add_argument("--sph-nlist", choices=["on", "off"], default=None,
+                    help="with --kp-method sph: find the neighbours once per evaluation and keep them in a "
+                         "list for the density and force passes (same pairs, same results up to round-off; "
+                         "experimental speed-up, default off).  Kept by the run once set; can be changed "
+                         "when resuming")
+    ap.add_argument("--sph-relax", type=int, default=None, metavar="N",
+                    help="with --kp-method sph: passes that adjust each smoothing length towards --kp-ngb "
+                         "neighbours before the final density (default 3).  Fewer is faster; h then follows "
+                         "the density with a lag of a few substeps.  Kept by the run once set")
     ap.add_argument("--low-conduction", type=float, nargs="?", const=2.0, default=None, metavar="F",
                     help="collisions that limit the particle method's artificial heat conduction: a "
                          "pair a distance d apart collides at most at the rate F <g>/d (default F=2), "
@@ -627,6 +637,8 @@ def main(argv=None):
         if a.kp_split is not None: cfg["kp_split"] = a.kp_split
         if a.kp_method is not None: cfg["kp_method"] = a.kp_method
         if a.kp_ngb is not None: cfg["kp_ngb"] = a.kp_ngb
+        if a.sph_nlist is not None: cfg["sph_nlist"] = a.sph_nlist == "on"
+        if a.sph_relax is not None: cfg["sph_relax"] = a.sph_relax
         if a.cfl is not None: cfg["cfl"] = a.cfl
         if a.ff_frac is not None: cfg["ff_frac"] = a.ff_frac
         if a.split: cfg["split_factor"] = a.split_factor
@@ -685,6 +697,12 @@ def main(argv=None):
         meth = cfg.get("kp_method", "mesh") or "mesh"
         sim.H.kp_scheme = {"mesh": 0, "mesh-checked": 1, "sph": 2}[meth]
         sim.H.kp_ngb = int(cfg.get("kp_ngb", 64) or 64)
+        sim.H.sph_nlist = bool(cfg.get("sph_nlist", False)) and meth == "sph"
+        if sim.H.sph_nlist:
+            print("SPH neighbour lists (--sph-nlist on, experimental speed-up)")
+        sim.H.sph_relax = int(cfg.get("sph_relax", 3))
+        if sim.H.sph_relax != 3 and meth == "sph":
+            print(f"SPH smoothing-length passes per evaluation: {sim.H.sph_relax} (default 3)")
         sim._locals_ok = False             # set up the kinetic-pressure fields before the first step
         print(f"kinetic-pressure mode above {kr:.3g} g/cm^3 (back to free streaming below {kr/3:.3g}), "
               f"pressure measured {'among ' + str(sim.H.kp_ngb) + ' nearest neighbours (SPH)' if meth == 'sph' else 'on the grids (' + meth + ')'}")

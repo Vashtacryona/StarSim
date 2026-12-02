@@ -33,6 +33,9 @@ force back (they feel pressure by streaming).
 
 Neighbours are found with cell lists on the nested refinement grids: a particle
 searches the 27 cells around it on the finest grid whose cell is at least 2 h wide.
+Opt-in (--sph-nlist): that search is done once per evaluation into a neighbour list
+(radius 2 h x 1.1), which the density passes and the force pass then use; same pairs,
+same results up to float round-off (see _nl_build).
 """
 import os
 import numpy as np
@@ -84,6 +87,16 @@ class KPSPH:
         self.alpha, self.beta = 1.0, 2.0
         self.rho_rel = 1e-14
         self.relax_passes = 3
+        # opt-in (--sph-nlist): neighbour list built once per evaluation (see _nl_build);
+        # fields allocated on first use
+        self.use_nl = False
+        self.nl_K = 320                          # list slots per particle (192: ~1% overflow in the core)
+        self.nl_skin = 1.1                       # list radius 2 h x skin (1.2: 612 ms, 1.1: 510 ms per
+                                                 # evaluation; 1.05: more fall-backs, no faster)
+        self.nl_cap = max(65536, n // 8)         # particles that can hold a list
+        self.nl_kmax = 4                         # list build: up to (2k+1)^3 cells of size >= R/k
+                                                 # (build 292 / 134 / 92 ms for k <= 2 / 3 / 4)
+        self.nl = None
 
     # ------------------------------------------------------------ geometry
     def set_levels(self, levels):
@@ -119,6 +132,118 @@ class KPSPH:
         if found < 0:
             found = 0
         return found
+
+    @ti.func
+    def _search_level_k(self, p, R):
+        """for the list build: the finest level containing p whose cells are >= R / k wide
+        for k <= nl_kmax, with the (2k+1)^3 block inside the grid.  Returns (level, k);
+        level -1 if there is none.  Finer cells with k = 2 scan ~1.7x less volume than
+        k = 1 on a level twice as coarse."""
+        N = self.N
+        L = self.gas.lev_leaf[p]
+        found = -1; kf = 1
+        while L >= 0 and found < 0:
+            c = self._cell(self.gas.x[p], L)
+            for kk in ti.static(range(1, self.nl_kmax + 1)):
+                if found < 0 and kk * self.dx[L] >= R and c.min() >= kk and c.max() <= N - 1 - kk:
+                    found = L; kf = kk
+            L -= 1
+        return found, kf
+
+    # ------------------------------------------------------------ neighbour list (opt-in)
+    # The cell search scans the 27 cells of the finest grid whose cells are >= 2h; cells
+    # come in powers of two, so ~1400-3700 candidates are checked per particle for ~64
+    # neighbours, and that search was repeated for every density pass and the force pass
+    # (86% of the wall time in the first core, NEXT_STEPS.md 2 Dec).  With the list, one
+    # search per evaluation collects every j within R = 2 h skin; the passes then loop
+    # over the list.  A particle whose h grows past R/2 during the relaxation passes, whose
+    # list overflows, or for which no level qualifies, uses the cell search as before.
+    # The build itself searches the (2k+1)^3 cells (k = 1 or 2) of the finest level whose
+    # cells are >= R/k.  Either way the pairs are exactly those with r < 2 h (any j within
+    # R of p lies in that block, which is inside the level's grid, so j is in the level's
+    # cell list), so the results equal the cell search up to the order of the float sums.
+    def _nl_alloc(self):
+        if self.nl is None:
+            n = self.gas.n_max
+            self.nl = ti.field(ti.i32, self.nl_cap * self.nl_K)
+            self.nl_cnt = ti.field(ti.i32, self.nl_cap)
+            self.rid = ti.field(ti.i32, n)       # row of p in the list, -1: cell search
+            self.Rb = ti.field(ti.f32, n)        # list radius of p
+            self.nl_n = ti.field(ti.i32, ())
+            self.nl_stat = ti.field(ti.i32, 4)   # list uses, cell-search uses, overflows, no level
+            # positions in cell-list order: the build reads them sequentially instead of
+            # gathering x[entries[k]] from random places in memory (same values)
+            self.xs = ti.Vector.field(3, ti.f32, self.cap)
+            # 1 at each relevant particle's own entry in its leaf level's cell list: the
+            # build runs over these, so neighbouring GPU threads handle neighbouring
+            # particles (they scan the same cells and share the cache)
+            self.own = ti.field(ti.i8, self.cap)
+            self.usel = ti.field(ti.i8, n)              # this pass: 1 list, 0 cell search
+
+    @ti.kernel
+    def _nl_gather_x(self):
+        for k in range(ti.min(self.total[None], self.cap)):
+            self.xs[k] = self.gas.x[self.entries[k]]
+            self.own[k] = ti.i8(0)
+        for p in range(self.gas.n[None]):
+            if self.rel[p] == 1:
+                L = self.gas.lev_leaf[p]
+                c = self._cell(self.gas.x[p], L)
+                if L >= self.lmin[None] and c.min() >= 0 and c.max() < self.N:
+                    f = self._flat(L, c)
+                    for k in range(self.starts[f], ti.min(self.starts[f] + self.counts[f], self.cap)):
+                        if self.entries[k] == p:
+                            self.own[k] = ti.i8(1)
+
+    @ti.kernel
+    def _nl_build(self, skin: ti.f32):
+        K = ti.static(self.nl_K)
+        N = self.N
+        for p in range(self.gas.n[None]):
+            self.rid[p] = -1
+        for k0 in range(ti.min(self.total[None], self.cap)):
+            if self.own[k0] == 1:
+                p = self.entries[k0]
+                R = 2.0 * self.h[p] * skin
+                L, kb = self._search_level_k(p, R)
+                if L < self.lmin[None]:
+                    ti.atomic_add(self.nl_stat[3], 1)
+                else:
+                    row = ti.atomic_add(self.nl_n[None], 1)
+                    if row < self.nl_cap:
+                        xp = self.gas.x[p]
+                        c0 = self._cell(xp, L)
+                        base = row * K
+                        cnt = 0
+                        for ox in range(-kb, kb + 1):
+                            for oy in range(-kb, kb + 1):
+                                for oz in range(-kb, kb + 1):
+                                    c = c0 + ti.Vector([ox, oy, oz])
+                                    if c.min() >= 0 and c.max() < N:
+                                        f = self._flat(L, c)
+                                        for k in range(self.starts[f], self.starts[f] + self.counts[f]):
+                                            if (xp - self.xs[k]).norm() < R:
+                                                if cnt < K:
+                                                    self.nl[base + cnt] = self.entries[k]
+                                                cnt += 1
+                        if cnt <= K:
+                            self.rid[p] = row; self.nl_cnt[row] = cnt; self.Rb[p] = R
+                        else:
+                            ti.atomic_add(self.nl_stat[2], 1)
+
+    @ti.func
+    def _use_list(self, p, hp):
+        u = 0
+        if self.rid[p] >= 0 and 2.0 * hp <= self.Rb[p]:
+            u = 1
+        return u
+
+    def nl_stats(self):
+        """list uses, cell-search uses (per pass, summed), overflows, particles without a level"""
+        if self.nl is None:
+            return None
+        s = self.nl_stat.to_numpy()
+        return dict(list=int(s[0]), cell_search=int(s[1]), overflow=int(s[2]), no_level=int(s[3]))
 
     # ------------------------------------------------------------ kernels
     @ti.func
@@ -211,12 +336,40 @@ class KPSPH:
                             self.entries[k] = p
 
     @ti.kernel
-    def _density(self, update: ti.i32, dxl: ti.template()):
+    def _density(self, update: ti.i32, dxl: ti.template(), nl: ti.template()):
         """density and neighbour count with the current h; with update=1 also adjust h
-        towards n_ngb neighbours (and choose the search level for the new h)"""
+        towards n_ngb neighbours (and choose the search level for the new h).
+        nl = 1: particles with a valid neighbour list are done from the list, in list-row
+        (spatial) order; the others by the cell search (see _nl_build)"""
         N = self.N
+        if ti.static(nl == 1):
+            # which particles use their list in this pass: fixed before any h changes
+            for p in range(self.gas.n[None]):
+                self.usel[p] = ti.i8(0)
+                if self.rel[p] == 1:
+                    u = self._use_list(p, self.h[p])
+                    self.usel[p] = ti.i8(u)
+                    ti.atomic_add(self.nl_stat[1 - u], 1)
+            for p in range(self.gas.n[None]):
+                # (looping over list rows in their spatial order instead was not faster:
+                # 51 vs 44 ms per pass, NEXT_STEPS 2 Dec)
+                if self.usel[p] == 1:
+                    row = self.rid[p]
+                    hp = self.h[p]; xp = self.gas.x[p]
+                    rho = 0.0; n = 0.0; drh = 0.0
+                    base = row * ti.static(self.nl_K)
+                    for k in range(self.nl_cnt[row]):
+                        j = self.nl[base + k]
+                        r = (xp - self.gas.x[j]).norm()
+                        if r < 2.0 * hp:
+                            rho += self.gas.m[j] * self.W(r, hp); n += 1.0
+                            drh += self.gas.m[j] * self.dWdh(r, hp)
+                    self._dens_store(p, hp, rho, n, drh, update, dxl)
         for p in range(self.gas.n[None]):
-            if self.rel[p] == 1:
+            cs_here = self.rel[p] == 1
+            if ti.static(nl == 1):
+                cs_here = cs_here and self.usel[p] == 0
+            if cs_here:
                 hp = self.h[p]; xp = self.gas.x[p]
                 L = self.slev[p]
                 c0 = self._cell(xp, L)
@@ -231,28 +384,32 @@ class KPSPH:
                             if r < 2.0 * hp:
                                 rho += self.gas.m[j] * self.W(r, hp); n += 1.0
                                 drh += self.gas.m[j] * self.dWdh(r, hp)
-                self.rho[p] = rho; self.cnt[p] = n
-                # grad-h factor Omega = 1 + h/(3 rho) d rho/dh (Springel & Hernquist 2002):
-                # with h tied to the local particle density, the pressure force and the P dV
-                # heating must carry 1/Omega.  Where h is held by the floor or the cap it does
-                # not follow the density, and Omega = 1
-                om = 1.0
-                if self.hfix[p] == 0 and rho > 0:
-                    om = ti.min(ti.max(1.0 + hp * drh / (3.0 * rho), 0.5), 1.5)
-                self.omega[p] = om
-                if update == 1:
-                    s = ti.pow(self.par[0] / ti.max(n, 1.0), 1.0 / 3.0)
-                    s = ti.min(ti.max(s, 0.8), 1.25)
-                    hn = hp * s
-                    hfl = self.par[4] * dxl[self.gas.lev_leaf[p]]
-                    hcp = 0.5 * dxl[self.lmin[None]]
-                    self.hfix[p] = ti.i8(0)
-                    if hn <= hfl or hn >= hcp:
-                        self.hfix[p] = ti.i8(1)
-                    hn = ti.max(hn, hfl)                    # floor (time step, clumps)
-                    hn = ti.min(hn, hcp)                    # lists start at lmin
-                    self.h[p] = hn
-                    self.slev[p] = ti.max(self._search_level(p), self.lmin[None])
+                self._dens_store(p, hp, rho, n, drh, update, dxl)
+
+    @ti.func
+    def _dens_store(self, p, hp, rho, n, drh, update, dxl: ti.template()):
+        self.rho[p] = rho; self.cnt[p] = n
+        # grad-h factor Omega = 1 + h/(3 rho) d rho/dh (Springel & Hernquist 2002):
+        # with h tied to the local particle density, the pressure force and the P dV
+        # heating must carry 1/Omega.  Where h is held by the floor or the cap it does
+        # not follow the density, and Omega = 1
+        om = 1.0
+        if self.hfix[p] == 0 and rho > 0:
+            om = ti.min(ti.max(1.0 + hp * drh / (3.0 * rho), 0.5), 1.5)
+        self.omega[p] = om
+        if update == 1:
+            s = ti.pow(self.par[0] / ti.max(n, 1.0), 1.0 / 3.0)
+            s = ti.min(ti.max(s, 0.8), 1.25)
+            hn = hp * s
+            hfl = self.par[4] * dxl[self.gas.lev_leaf[p]]
+            hcp = 0.5 * dxl[self.lmin[None]]
+            self.hfix[p] = ti.i8(0)
+            if hn <= hfl or hn >= hcp:
+                self.hfix[p] = ti.i8(1)
+            hn = ti.max(hn, hfl)                    # floor (time step, clumps)
+            hn = ti.min(hn, hcp)                    # lists start at lmin
+            self.h[p] = hn
+            self.slev[p] = ti.max(self._search_level(p), self.lmin[None])
 
     @ti.kernel
     def _state(self, rho_unit: ti.f32):
@@ -281,15 +438,81 @@ class KPSPH:
                 if self.cnt[p] >= 0.25 * self.par[0]:
                     self.gas.kp_ok[p] = ti.i8(1)
 
+    @ti.func
+    def _fpair(self, i, j, xi, hi, Pi, vi, mi, kpi):
+        """one pair of the force pass seen from i (same as the cell-search loop body in
+        _forces): returns (a_i x, y, z, e_i, signal-speed candidate); the reaction on j is
+        added here"""
+        out = ti.Vector([0.0, 0.0, 0.0, 0.0, 0.0])
+        if j != i:
+            d = xi - self.gas.x[j]
+            r = d.norm()
+            if r < 2.0 * hi and r > 0:
+                mj = self.gas.m[j]
+                g = self.dW(r, hi) / r * d
+                vij = vi - self.vn[j]
+                kpj = self.gas.kp[j] > 0.5
+                ai = ti.Vector([0.0, 0.0, 0.0]); ei = 0.0
+                if ti.static(KP_ONESIDED):
+                    if kpi:
+                        ai += -mj * Pi * g
+                        ei += mj * Pi * vij.dot(g)
+                    if kpj:
+                        ti.atomic_add(self.gas.akp[j], mi * Pi * g)
+                else:
+                    if kpi or kpj:
+                        ai += -mj * Pi * g
+                        ei += mj * Pi * vij.dot(g)
+                        ti.atomic_add(self.gas.akp[j], mi * Pi * g)
+                vr = vij.dot(d)
+                vsc = self.cs[i] + self.cs[j] - 3.0 * ti.min(vr / r, 0.0)
+                if kpi and kpj and vr < 0:
+                    hb = 0.5 * (hi + self.h[j])
+                    mu = hb * vr / (r * r + 0.01 * hb * hb)
+                    rb = 0.5 * (self.rho[i] + self.rho[j])
+                    PI = (-self.par[1] * 0.5 * (self.cs[i] + self.cs[j]) * mu + self.par[2] * mu * mu) / rb
+                    gh = 0.5 * g
+                    ai += -mj * PI * gh
+                    ti.atomic_add(self.gas.akp[j], mi * PI * gh)
+                    q = PI * vij.dot(gh)
+                    ei += 0.5 * mj * q
+                    ti.atomic_add(self.gas.ekp[j], 0.5 * mi * q)
+                out = ti.Vector([ai[0], ai[1], ai[2], ei, vsc])
+        return out
+
     @ti.kernel
-    def _forces(self):
+    def _forces(self, nl: ti.template()):
         N = self.N
         for p in range(self.gas.n[None]):
             self.gas.akp[p] = ti.Vector([0.0, 0.0, 0.0]); self.gas.ekp[p] = 0.0
             if self.gas.kp[p] > 0.5:
                 self.gas.gkp[p] = ti.Matrix.zero(ti.f32, 3, 3)
+        if ti.static(nl == 1):
+            for i in range(self.gas.n[None]):
+                self.usel[i] = ti.i8(0)
+                if self.rel[i] == 1:
+                    self.usel[i] = ti.i8(self._use_list(i, self.h[i]))
+            for i in range(self.gas.n[None]):
+                if self.usel[i] == 1:
+                    row = self.rid[i]
+                    hi = self.h[i]; xi = self.gas.x[i]; Pi = self.pr[i]; vi = self.vn[i]
+                    mi = self.gas.m[i]; kpi = self.gas.kp[i] > 0.5
+                    ai = ti.Vector([0.0, 0.0, 0.0]); ei = 0.0; vs = 2.0 * self.cs[i]
+                    base = row * ti.static(self.nl_K)
+                    for k in range(self.nl_cnt[row]):
+                        o5 = self._fpair(i, self.nl[base + k], xi, hi, Pi, vi, mi, kpi)
+                        ai += ti.Vector([o5[0], o5[1], o5[2]]); ei += o5[3]
+                        vs = ti.max(vs, o5[4])
+                    if kpi or not ti.static(KP_ONESIDED):
+                        ti.atomic_add(self.gas.akp[i], ai)
+                        ti.atomic_add(self.gas.ekp[i], ei)
+                    if kpi:
+                        self.vsig[i] = vs
         for i in range(self.gas.n[None]):
-            if self.rel[i] == 1:
+            cs_here = self.rel[i] == 1
+            if ti.static(nl == 1):
+                cs_here = cs_here and self.usel[i] == 0
+            if cs_here:
                 hi = self.h[i]; xi = self.gas.x[i]; Pi = self.pr[i]; vi = self.vn[i]
                 mi = self.gas.m[i]; kpi = self.gas.kp[i] > 0.5
                 L = self.slev[i]
@@ -414,9 +637,16 @@ class KPSPH:
         if self.total[None] > self.cap:
             raise RuntimeError(f"SPH neighbour lists need {self.total[None]} entries, capacity {self.cap}")
         self._scatter()
+        nl = 1 if self.use_nl else 0
+        if nl:
+            self._nl_alloc()
+            self.nl_n[None] = 0
+            self.nl_stat.fill(0)
+            self._nl_gather_x()
+            self._nl_build(self.nl_skin)
         for it in range(self.relax_passes):
-            self._density(1, self.dx)
-        self._density(0, self.dx)
+            self._density(1, self.dx, nl)
+        self._density(0, self.dx, nl)
         if self.need_smooth:
             # kinetic-pressure particles inherited from the mesh mode (or a checkpoint of it)
             # carry their own Maxwellian draw of |w|^2 (+-80% from particle to particle);
@@ -430,7 +660,7 @@ class KPSPH:
                     self.gas.kp_scale(float(np.sqrt(E0 / E1)))
             self.need_smooth = False
         self._state(RHO_UNIT)
-        self._forces()
+        self._forces(nl)
 
     def stats(self):
         s = self._stats().to_numpy()

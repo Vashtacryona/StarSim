@@ -4,6 +4,93 @@ What changed, why, and how it was checked.  Newest first.  Status: **default** (
 every run), **opt-in** (needs a flag), **test only**.  Details and numbers are in
 NEXT_STEPS.md under the same dates; the owner's requirements are in PRINCIPLES.md.
 
+## 2 Dec 2026 (afternoon) - SPH neighbour list (opt-in speed-up)
+
+* **`--sph-nlist on|off`** (opt-in, default off; stored in config.json, can be changed
+  on resume).  Within one SPH evaluation the neighbour search (27 cells of the finest
+  grid with cells >= 2h, ~1400-3700 candidates per particle) was repeated for each of the
+  4 density passes and the force pass.  Now it is done once into a list (radius 2h x 1.2,
+  192 slots per particle, ~190 MB on the GPU, allocated only when on); the passes loop
+  over the list.  Particles whose h grows past the list radius during the relaxation
+  passes, whose list overflows, or for which no level has cells wide enough, use the
+  cell search as before, so the pairs are exactly those of the cell search.  With the
+  flag off the cell-search code is unchanged and the list code is not compiled.
+  Files: starsim/sph.py (_nl_build, _use_list, _fpair, nl branch in _density/_forces),
+  hierarchy.py (passes the flag), run.py (flag, config).
+  Checks (GPU, be_500k_sph2 final checkpoint):
+  * tools/t_nlist.py, same state evaluated with the cell search twice and the list:
+    h, neighbour counts, signal speeds bit-identical; density, force, heating differ by
+    <= 8e-6 of typical, the cell search differs from itself by <= 3e-6 (float sums in
+    a different order).  PASS.  97% of particle-passes used the list (570 overflows,
+    1078 particles without a wide enough level fall back).
+  * tools/t_core.py SPH_NLIST=1, 4 big steps: T_c, rho_c identical to the cell search
+    (409/418/425/431 K, 3.350e-10 at the end); dEtot -2.1e38 vs -2.9e38 erg over 5.6 yr
+    (same size, step-to-step scatter +-50% in both); kp_fix parts and jets unchanged.
+  * tools/t_grid.py static (CPU, 20 steps): dE/E -2.10e-4 vs -2.00e-4 with the cell
+    search, same imprint measures (this set-up loses gas at its free edge; comparison
+    only).
+  Speed (first version, list radius 2h x 1.2, 27-cell build): SPH evaluation 3958 ->
+  1573 ms; whole big step 570 -> 270 s, i.e. 8.5 -> 18.5 simulated yr per wall hour in
+  the first core.  One-time compile ~85 s.  Tuned the same day (below): 384 ms.
+* **Faster list build, same day** (all within --sph-nlist, all exact - t_nlist.py PASS
+  after each step; SPH evaluation time in brackets, cell search 3960 ms):
+  * build searches the (2k+1)^3 cells, k <= 2, of the finest level with cells >= R/k
+    instead of 27 cells >= R: less volume, and every particle finds a level (the 1078
+    that fell back now use the list) [1573 -> 1207 ms];
+  * 320 list slots instead of 192 (overflows 570 -> 165) [-> 1042 ms];
+  * positions copied into cell-list order before the build, so the candidate scan reads
+    memory sequentially instead of gathering x[entries[k]] [-> 734 ms];
+  * build runs over each particle's own leaf-cell entry, i.e. neighbouring GPU threads
+    handle neighbouring particles [-> 636 ms, 6.2x the cell search].
+  * list radius 2h x 1.1 instead of 1.2, and the build block up to 9^3 cells of size
+    >= R/4 (k <= 4) [-> 384 ms, 10.3x the cell search; build 92 ms, density pass 30,
+    forces 75].  Variants measured (t_nlist.py, ms per evaluation): skin 1.2 k<=2 612,
+    skin 1.1 k<=2 510, skin 1.2 k<=3 493, skin 1.1 k<=3 404, skin 1.1 k<=4 384,
+    skin 1.05 k<=4 393 (more fall-backs).
+  * tried and dropped: running the density and force passes in the same spatial order
+    (51 vs 44 ms per density pass - slower).
+* Default path unchanged (check after all of the above): with --sph-nlist off, one big
+  step from ckpt 16787 gives T_c 409 K, rho_c 3.075e-10, kp_fix parts as before the
+  changes (t_core.py; same as the morning's cell-search result).
+* New tests: tools/t_nlist.py (list vs cell search on the same state, with timings of
+  the pieces; env SKIN, NLK, NLKMAX, SPH_RELAX), tools/t_radcmp.py (radiation solvers).
+* **`--sph-relax N`** (opt-in, default 3): smoothing-length passes per SPH evaluation.
+  Tested N = 1 and found NOT useful: with one pass h is less settled, list overflows
+  rise 165 -> 1370 and more particles fall back to the cell search, so the evaluation
+  is slower (850 vs 612 ms) although the core evolves the same (T_c identical, rho_c
+  +0.4% after 9 yr).  Keep 3.
+* **Time-step settings tested from the final checkpoint with the list** (t_core.py):
+  * cfl 0.25, ff_frac 0.0167 (x1.67): over 9.1 yr T_c and rho_c follow the cfl 0.15 run
+    to ~1% (434 K / 3.375e-10 vs 431 K / 3.350e-10 at the same time), Etot drift per year
+    unchanged (-5.3e37 vs -4.7e37 erg/yr), kp_fix ~1e-4 per big step, floors 0, no jets.
+    1.67x faster.  Recommended (--cfl 0.25 --ff-frac 0.0167 on resume).
+  * --rad-every 8 (with cfl 0.25): T_c, rho_c identical to --rad-every 4 over 9.1 yr,
+    energy the same; only ~7% faster.  Optional.
+  The cell-search kernels now share their per-particle tail (_dens_store) with the list
+  path; t_nlist compares both on the same state each time.
+  GPU memory with the list: rows 187k x 320 slots (240 MB), ordered positions (144 MB),
+  flags.  Measured: 2.39 GB of 3 GB on the GTX 1050 during a 540k-particle test with the
+  list on (so never run a second GPU job next to such a run).
+* **`--fast-radiation` has a bug - do not use** (radbench --compare, and the sharper new
+  test tools/t_radcmp.py).  4-5x faster per solve (740-870 vs 3200-3900 ms, same 336 CG
+  iterations), but its result is not reproducible between program runs: in one run its
+  solves matched the default to 1e-6 (the default's own scatter is 1e-7 in the totals,
+  7e-6 per cell); in two other runs from the same checkpoint every packed solve gave
+  gas->radiation 1.06964e-2 vs the default's 1.06547e-2 (+0.39%), escaped +0.33%, field
+  up to 1e-2 relative - identical in four consecutive solves, i.e. not noise.  The
+  default solver agrees with itself every time.  Cause not found by reading radpack.py
+  (fields are zero-initialised; every kernel writes what it reads); a state-dependent
+  difference in the assembled operator (e.g. a level-interface coupling) is suspected.
+  Left off.  Worth up to ~25-35% of the remaining wall time if fixed.
+* **Combined, final checkpoint of be_500k_sph2 (rho_c 3e-10, 536k particles, 56k in
+  kinetic pressure), GPU:** --sph-nlist on with the tuned list + --cfl 0.25 --ff-frac
+  0.0167: 120-123 s per big step of ~2.2 yr = ~66 simulated yr per wall hour, vs 8.5
+  before (570 s per 1.4-yr big step): ~7.8x.  Physics as with the cell search at cfl
+  0.15 (T_c, rho_c track to ~1%; Etot drift per year, kp_fix, jets unchanged).
+  Remaining cost per substep (t_speed.py, cfl 0.15, timers add some overhead; 1370 ms):
+  radiation 475, SPH 335 (density 144, forces 94, build 80), heating/cooling 133 (first
+  big step), collisions 117, deposit 56, kick+drift 56, gravity 38.
+
 ## 2 Dec 2026 - GPU validation of the SPH kinetic pressure (be_500k_sph2)
 
 No change to starsim/.  Details and numbers: NEXT_STEPS.md, "Second GPU run with
@@ -27,6 +114,12 @@ No change to starsim/.  Details and numbers: NEXT_STEPS.md, "Second GPU run with
   P dV heating by radius, axis jets, and per-big-step energy with the parts of the
   global correction; CFLX scales the time step.
 * CLAUDE.md: Etot expectation, T_c/reference note, t_core.py, current status.
+* **New test tools/t_speed.py** (test only): from a checkpoint, each level's time-step
+  limits, the profile per substep with GPU-synchronised timers on the SPH stages, and
+  the SPH neighbour-search candidates per particle.  Result (NEXT_STEPS.md, "Speed
+  profile"): 86% of the wall time is the SPH kinetic pressure, because the neighbour
+  search scans ~1400-3700 candidates per particle for 64 neighbours; the time step itself
+  is not unusually small.  No code changed yet.
 
 ## 1 Dec 2026 (late evening)
 
