@@ -291,7 +291,7 @@ Cost on CPU: ~10 s per substep at 90k kp particles (~90-220 neighbours).
 
 ## First GPU run with --kp-method sph (be_500k_sph, 1 Dec)
 Free-streaming phase identical to earlier runs (Etot -3.483e41 -> -3.518e41 by radiative
-losses).  From the switch-on of kinetic pressure (t~160,590 yr, rho 7e-14) Etot ROSE to
+losses - WRONG, see be_500k_sph2 below: Etot adds the losses back, the fall is numerical).  From the switch-on of kinetic pressure (t~160,590 yr, rho 7e-14) Etot ROSE to
 -3.483e41 within 330 yr (first core at 1.7e-12, T_c/ref 1.17), whereas the mesh run
 stayed flat until 7e-10.  Cause: at the edge of the kinetic-pressure region the SPH pair
 forces acted on the kinetic-pressure particle only; the free-streaming partner got no
@@ -308,3 +308,99 @@ Open: kp_fix is +3 to +6% of the random energy per big step during the switch-on
 phase.  It conserves energy but hands the energy dropped at switch-on (sub-cell bulk
 motion of the newcomers) to all kinetic-pressure particles in proportion to |w|^2, i.e.
 mostly to the hot core.  Better: keep it local.
+
+
+## Second GPU run with --kp-method sph (be_500k_sph2, 1-2 Dec)
+Command as in CLAUDE.md (500k, sph, kp-split 0.0625, cfl 0.15, ff 0.01, 20 levels), all
+fixes of 1 Dec in.  Ran 12 h (time limit): to t = 158,293 yr, rho_c 2.9e-10, T_c 403 K,
+12 levels, 536k particles (splitting).  Speed fell from 5.5e6 to 9 yr per wall hour.
+An earlier attempt the same evening stopped after 8 min, before its first checkpoint;
+kept as runs/be_500k_sph2_abort1 (same seed, but 3x less dense at the same time:
+GPU runs are not bit-reproducible).  Kept for restarts: runs/be_500k_sph2_keep
+(ckpt 3271 just after switch-on, 4547 early core, 5357 at 1e-11, 16787 final).
+
+Switch-on at t = 157,454 yr (rho_c 5e-14 in the log: switching uses the particle's own
+statistics-cell density, rho_c is a smoothed peak).  First core (rho > 1e-12) from
+t = 157,871 yr; at the end M = 1.34e-2 M_sun, R90 = 3.2 AU, infall/free-fall 0.03.
+
+Results (log parse + jets() on snapshots + tools/t_core.py; outputs in
+runs/be_500k_sph2_keep/t_core_16787*.txt):
+* **Energy - no rise.**  be_500k_sph rose +3.5e39 erg within 330 yr of switch-on; this
+  run's Etot falls: -5.4e39 erg over the 839 yr after switch-on (1.7e-3 |Egrav|,
+  |Egrav| = 3.1e42 at the end), -2.4e39 before switch-on (154,000 yr).  Level changes
+  account for only -2.8e38 of it.  Per substep the drift is nearly constant all run:
+  -1.0e36 erg/substep in the free-streaming phase, -4e35 after switch-on.  Per simulated
+  year it grows (8e35 -> 3e37 erg/yr).  It predates kinetic pressure, so it is not
+  something the SPH mode adds; the cfl test below shows it is NOT a per-step error.
+* **Correction to earlier notes: Etot already adds back line cooling, light escaping
+  the box (incl. dust emission from optically thin levels via spread_dust_emission ->
+  tally[2]), mass loss and cosmic-ray input** (run.py diagnostics).  So a falling Etot
+  is numerical, not radiative loss.  This also holds for the free-streaming phase:
+  the earlier note "Etot -3.483e41 -> -3.518e41 by radiative losses" (be_500k_sph above,
+  and CLAUDE.md until 2 Dec) was wrong; it is numerical drift.
+* **The drift is not time-integration error.**  From the final checkpoint (t_core.py),
+  4 big steps at cfl 0.15 / ff 0.01: dEtot -2.92e38 over 5.57 yr = -5.2e37 erg/yr;
+  3 big steps at cfl 0.075 / ff 0.005 (CFLX=0.5): -1.11e38 over 2.15 yr = -5.2e37 erg/yr.
+  Identical per simulated year (a time-step error would have fallen several-fold), so
+  the "constant per substep" above is a coincidence of how the core deepened while the
+  steps shrank.  Remaining candidate: gravity at level boundaries (README: gas falling
+  into a finer level gains ~10% less kinetic energy than the potential it loses), which
+  depends on the mass falling across boxes per year, not on the step.  Not yet tested
+  directly (e.g. --grid 64 -> 128, or a box moved by a few cells).  Not DSMC collisions
+  (exact per pair).  Not splitting: kinetic energy exact, but halve_into places the halves
+  +-0.35 spacings apart, which makes Egrav less negative, i.e. pushes Etot UP; log
+  intervals with more splits have a less negative dEtot (correlation +0.35).
+  The edge + relaxation part of kp_fix did halve (-5.5e-5 -> -3e-5 per big step): that
+  small term is a time-step effect.
+* Size of what remains, for long runs: kp_fix ~ -1e-4 per big step rescales every w, so
+  it moves energy towards/away from the hot core in proportion to |w|^2: ~10% of the
+  core's random energy per 1000 big steps if it stays one-signed.  Harmless for this run
+  (a few hundred big steps after switch-on); track its cumulative sum in long runs.
+* **Global correction kp_fix** (fraction of the kinetic-pressure particles' random
+  energy per big step): -5.5% and -11% with only 38/98 particles in (tiny pool), then
+  -2 to -3% up to ~20k particles, falling steadily to -0.4% at 1e-11 and ~0 later
+  (last 20 log lines: mean -1.1e-4, range -3.5e-4 .. +9e-5).  Sign is opposite to
+  be_500k_sph (+3 to +6%).  Parts from the final checkpoint (t_core.py, 4 big steps):
+  floors kp_Rp[0] exactly 0 every step; edge + relaxation -5e-5; switching +-5e-5.
+  The interior floor (suspected by the Gemini review) never fires.
+* **Axis jets - none.**  jets() measure on snapshots at 2.7e-12, 5.3e-11, 1.3e-10,
+  1.6e-10, 2.9e-10: axis mass x0.93-1.04 of isotropic within 1-8 AU (x0.81-1.11 at
+  8-16 AU, single shells, no trend), v_r along axes = along diagonals within 0.1 km/s,
+  all infalling.  Control, same measure on be_500k_kp2 (mesh): x2.5-3.0, axes +1.0 km/s
+  outward vs diagonals -0.2.  Also no change over 5.6 yr in t_core.py.
+* **Viscous heating** (t_core.py: forces with alpha=1, beta=2 minus alpha=beta=0, same
+  state), as a fraction of |P dV| heating of kinetic-pressure particles: 0.4% at
+  0-0.5 AU, 0.5% at 0.5-1, 0.8% at 1-2, 5% at 2-3, 27% at 3-4, 64% at 4-6, 90% at
+  6-10 AU.  Negligible in the subsonic core, large where the infall is stopped: no
+  Balsara/Cullen-Dehnen switch needed at present.  (277 of 56k particles show a tiny
+  negative difference: float32 round-off of e1 - e0, not negative viscous heating.)
+* **Core temperature.**  T_c/reference (T_ref = 8 (1 + (rho/1e-13)^0.4) K) rose
+  0.94 -> 1.99.  Not over-heating: the reference assumes gamma = 7/5, but in the code's
+  H2 model (quantised rotation, frozen 3:1 ortho:para) rotation is frozen below ~100 K,
+  gamma (H2 only) 1.667 at 15-50 K, 1.643 at 70 K, 1.604 at 90 K, 1.505 at 150 K,
+  1.432 at 300 K (with He, 17% by number, slightly higher).  Also the reference's own
+  local slope is 0.4 x/(1+x), x = (rho/1e-13)^0.4: only 0.29 at 1e-12, 0.34 at 1e-11.
+  Measured slope d ln T_c / d ln rho_c vs gamma(T) - 1 at the mean T:
+  3e-12..1e-11 0.60 (0.65); 1e-11..3e-11 0.38 (0.57); 3e-11..1e-10 0.48 (0.47);
+  1e-10..3e-10 0.40 (0.43).  Before 3e-12 the slope was 0.42: the core could still cool.
+  Adiabat test: integrate d ln T = (gamma(T) - 1) d ln rho from rho_c = 3.5e-12 (core
+  opaque), T 48 K: T_c / T_adiabat = 0.87-1.06 over the rest of the run, 0.88 at the
+  end.  T_c stays at or below the adiabat: no numerical heating.  (Starting the
+  adiabat at switch-on instead gives a weak test: the core then still cooled and sits
+  at 0.34-0.41 of it.)  Caveats: viscous heating in real weak shocks would raise T
+  above the adiabat legitimately; rho_c, T_c follow whichever particles are at the
+  centre, not one parcel.  T_c/reference stopped rising at ~1.85-1.99 once rotation
+  is excited, as expected.
+* The 3:1 ortho:para choice matters at 100-300 K (para J=2 is 6 theta_rot ~ 510 K up);
+  real clouds are thought to be para-rich.  Note it in any comparison with published
+  first-core temperature tracks.
+
+Suggested changes (not made):
+* log line: replace T_c/reference by T_c over the adiabat of the code's own EOS
+  (microphysics.eos_state / T_from_u, integrated as in eoslab.py), restarted when the
+  core becomes opaque (~3e-12); keep the gamma = 7/5 fit as a dashed curve in plot_run.py.
+* log the cumulative kp_fix, not only the last big step's.
+* test the level-boundary explanation of the Etot drift (--grid 128, or moving boxes).
+Practical limit: 9 simulated yr per wall hour at the end (12 levels, 56k kinetic-pressure
+particles, ~10 min per big step of ~1.4 yr).  Following the first core to the second
+collapse at this speed would take days to weeks of GPU time.

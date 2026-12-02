@@ -1,3 +1,6 @@
+import os as _o, sys as _s
+_s.path.insert(0, _o.path.dirname(_o.path.dirname(_o.path.abspath(__file__))))   # project root
+ARCH = _o.environ.get('STARSIM_ARCH', 'cpu')   # set STARSIM_ARCH=cuda to run on the GPU
 """Prototype for option 3 ("kinetic pressure") against the current particle method
 (DSMC), in one dimension with 3-D velocities, gravity-free, monatomic gas (gamma 5/3
 must come out of the particles, it is not put in).

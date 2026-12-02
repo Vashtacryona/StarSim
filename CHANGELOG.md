@@ -4,6 +4,38 @@ What changed, why, and how it was checked.  Newest first.  Status: **default** (
 every run), **opt-in** (needs a flag), **test only**.  Details and numbers are in
 NEXT_STEPS.md under the same dates; the owner's requirements are in PRINCIPLES.md.
 
+## 2 Dec 2026 - GPU validation of the SPH kinetic pressure (be_500k_sph2)
+
+No change to starsim/.  Details and numbers: NEXT_STEPS.md, "Second GPU run with
+--kp-method sph".
+* **The 1 Dec SPH fixes work on the GPU** (status of `--kp-method sph`: still opt-in,
+  now validated through the first core to 2.9e-10 g/cm^3).  Check: 12 h, 500k-particle
+  run.  Etot did not rise after switch-on (be_500k_sph: +3.5e39 erg in 330 yr); the
+  global correction fell from -11% (98 particles) to ~-1e-4 per big step; its floor part
+  never fired; no axis jets (axis mass x0.93-1.04 of isotropic, same measure gives
+  x2.5-3 on the mesh run be_500k_kp2); viscous heating <1% of P dV inside 2 AU; core
+  temperature at or below the adiabat of the code's own gamma(T) (0.87-1.06).
+* **Etot falls slowly, ~1.7e-3 |Egrav| over the run: numerical, not radiative.**  Etot
+  already adds back all radiative losses (an earlier note and CLAUDE.md said otherwise;
+  corrected).  Halving cfl and ff_frac left the drift per year unchanged (-5.2e37 erg/yr
+  both), so it is not time-integration error; suspected: gravity at level boundaries.
+  Open.
+* **T_c/reference in the log is misleading below ~300 K** (reference assumes gamma 7/5,
+  the code's H2 has ~5/3 while rotation is frozen); a correct core shows ~2.  Not
+  changed yet; replacement proposed in NEXT_STEPS.md.
+* **New test tools/t_core.py** (test only): from a first-core checkpoint, viscous vs
+  P dV heating by radius, axis jets, and per-big-step energy with the parts of the
+  global correction; CFLX scales the time step.
+* CLAUDE.md: Etot expectation, T_c/reference note, t_core.py, current status.
+
+## 1 Dec 2026 (late evening)
+
+* **CLAUDE.md**: handover for Claude Code sessions on the owner's PC (rules, machine,
+  commands, tests, code map, current status).
+* **Test scripts run from the project root and on the GPU**: every tools/*.py adds the
+  project root to the import path and takes `STARSIM_ARCH=cuda`; checkpoint-based tests
+  take `CKPT_RUN` / `CKPT_FILE`; t_eq.py no longer needs a config file from the sandbox.
+
 ## 1 Dec 2026 (evening) - review by Gemini, checked and applied in part
 
 All within `--kp-method sph` (opt-in).

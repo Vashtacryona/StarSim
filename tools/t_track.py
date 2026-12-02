@@ -1,5 +1,8 @@
 # first-core formation from be3 (rho_c ~4e-12): central T(rho) track vs the reference
 # modes: base | lc (low-conduction collisions); env JP = jeans_particles, CAPF
+import os as _o, sys as _s
+_s.path.insert(0, _o.path.dirname(_o.path.dirname(_o.path.abspath(__file__))))   # project root
+ARCH = _o.environ.get('STARSIM_ARCH', 'cpu')   # set STARSIM_ARCH=cuda to run on the GPU
 import json,numpy as np,sys,time,os
 mode=sys.argv[1]; wall=float(sys.argv[2])
 from starsim.run import Simulation

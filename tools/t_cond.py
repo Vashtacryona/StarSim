@@ -1,8 +1,11 @@
 # numerical heat conduction of the collision step: hot sphere (2T, half density, equal
 # pressure) in uniform gas, no gravity; one mesh level with 1 AU cells; time step a small
 # fraction of the cell crossing time, as in a collapsing core.  modes: base | cap | free
+import os as _o, sys as _s
+_s.path.insert(0, _o.path.dirname(_o.path.dirname(_o.path.abspath(__file__))))   # project root
+ARCH = _o.environ.get('STARSIM_ARCH', 'cpu')   # set STARSIM_ARCH=cuda to run on the GPU
 import sys, numpy as np, taichi as ti
-ti.init(arch=ti.cpu, random_seed=1)
+ti.init(arch=getattr(ti, ARCH), random_seed=1)
 from starsim.dsmc import Gas
 from starsim.hierarchy import Hierarchy
 from starsim.constants import yr

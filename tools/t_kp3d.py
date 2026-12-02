@@ -1,7 +1,10 @@
 # 3-D checks of the kinetic-pressure mode through the real kernels, no gravity, one level.
 #   python t_kp3d.py {hot|sod|static} {kp|base} [n] [N] [dt_frac]
+import os as _o, sys as _s
+_s.path.insert(0, _o.path.dirname(_o.path.dirname(_o.path.abspath(__file__))))   # project root
+ARCH = _o.environ.get('STARSIM_ARCH', 'cpu')   # set STARSIM_ARCH=cuda to run on the GPU
 import sys, numpy as np, taichi as ti
-ti.init(arch=ti.cpu, random_seed=1)
+ti.init(arch=getattr(ti, ARCH), random_seed=1)
 from starsim.dsmc import Gas
 from starsim.hierarchy import Hierarchy
 from starsim.constants import yr

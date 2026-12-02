@@ -1,5 +1,8 @@
+import os as _o, sys as _s
+_s.path.insert(0, _o.path.dirname(_o.path.dirname(_o.path.abspath(__file__))))   # project root
+ARCH = _o.environ.get('STARSIM_ARCH', 'cpu')   # set STARSIM_ARCH=cuda to run on the GPU
 import numpy as np, taichi as ti, sys
-ti.init(arch=ti.cpu, random_seed=1)
+ti.init(arch=getattr(ti, ARCH), random_seed=1)
 from starsim.dsmc import Gas
 from starsim.hierarchy import Hierarchy
 from starsim.constants import yr

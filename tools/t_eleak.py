@@ -1,9 +1,12 @@
+import os as _o, sys as _s
+_s.path.insert(0, _o.path.dirname(_o.path.dirname(_o.path.abspath(__file__))))   # project root
+ARCH = _o.environ.get('STARSIM_ARCH', 'cpu')   # set STARSIM_ARCH=cuda to run on the GPU
 import json, numpy as np, time, sys
 from starsim.run import Simulation
-cfg=json.load(open('runs/kpgpu/config.json')); cfg.update(arch='cpu', profile=False)
+cfg=json.load(open(_o.path.join(_o.environ.get('CKPT_RUN','runs/kpgpu'),'config.json'))); cfg.update(arch=ARCH, profile=False)
 import os
 if os.environ.get('CFLX'): cfg.update(cfl=cfg['cfl']*float(os.environ['CFLX']), ff_frac=cfg['ff_frac']*float(os.environ['CFLX']))
-st=dict(np.load('runs/kpgpu/checkpoints/ckpt_00018448.npz'))
+st=dict(np.load(_o.environ.get('CKPT_FILE', _o.path.join(_o.environ.get('CKPT_RUN','runs/kpgpu'),'checkpoints','ckpt_00018448.npz'))))
 sim=Simulation(cfg,state=st); H=sim.H; g=sim.gas
 H.fast_radiation=True
 H.kp_on=not __import__('os').environ.get('KPOFF'); H.kp_rho_on=1e-13; H.kp_rho_off=1e-13/3; H.kp_relax=3.0

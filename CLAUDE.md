@@ -1,0 +1,146 @@
+# CLAUDE.md - handover for Claude Code sessions on starsim
+
+Read this first, then **PRINCIPLES.md** (the owner's rules - binding), **CHANGELOG.md**
+(every change, why, how it was checked) and **NEXT_STEPS.md** (dated research notes with
+the numbers behind each decision).  This project was developed in a long claude.ai
+conversation until 1 Dec 2026; this file carries over what that conversation knew.
+
+## The owner and how to work with them
+
+* Goal: a physically faithful simulation of a collapsing cloud - first hydrostatic core,
+  second collapse, protostar, eventually fusion.  Real units everywhere.
+* **Pressure must be emergent** (from particle motions/collisions, no imposed equation of
+  state; quantum-mechanical pressure such as degeneracy is the only exception).  Any
+  method that departs from this must say exactly how (see "Pressure modes" below).
+* **New solvers and speed-ups are opt-in flags**, off by default until validated on this
+  GPU.  The old behaviour stays available for comparison.
+* **Test before recommending**, with tests that can fail; record the result.
+* **Be honest**: report failures, CPU-only checks, and earlier explanations that turned
+  out wrong.  The owner values this more than optimism.
+* For every change: a CHANGELOG.md entry (what / why / check / status), notes with
+  numbers in NEXT_STEPS.md for anything investigative, then suggest a git commit.
+* The owner often leaves work running overnight ("I'm going to sleep") and expects
+  finished, tested work and a clear summary in the morning.  Never leave half-finished
+  code in starsim/ - a run that is started or resumed loads whatever is on disk (a run
+  already going keeps the code it started with).
+* The owner asks physics questions and likes explanations with equations when asked.
+  Other AI reviews (e.g. Gemini) are sometimes brought in: check their claims against the
+  code and say what is right and what is not.
+
+## Machine
+
+* Windows, PowerShell, NVIDIA GTX 1050 (CUDA, limited memory: don't run a test and a
+  500k-particle run at the same time).  Project: D:\starsim_project, venv: `.venv`.
+* `.venv\Scripts\activate`, then `python -m starsim.run ...`.  Taichi 1.7.4.
+* Git repo with .gitignore excluding runs/, .venv/, *.npz, *.ssnp (data stays local).
+
+## Running
+
+* New run (current recommended experimental setup):
+  `python -m starsim.run --particles 500000 --kinetic-pressure --kp-method sph --kp-split 0.0625 --cfl 0.15 --ff-frac 0.01 --max-levels 20 --out runs\be_500k_sph2`
+* Resume: `python -m starsim.run --resume runs\NAME` (settings are stored in the run's
+  config.json; `--cfl`, `--ff-frac`, `--jeans-particles`, `--max-split`, `--kp-method`
+  can be changed on resume).  Keys while running: p pause, s snapshot, q save and quit.
+* Checkpoints: runs\NAME\checkpoints\ckpt_<step>.npz, **only the last three are kept**
+  (copy one aside if you need a restart point, e.g. just before kinetic pressure starts).
+* Snapshots: runs\NAME\snapshots\snap_*.ssnp (u32 length + JSON header + arrays; reader
+  pattern in tools/t_jets.py / the viewer).  `python -m starsim.plot_run runs\NAME`.
+* Log lines: t, t/t_ff, yr per hour, rho_c, T_c, levels, n, Etot; then "kinetic pressure:
+  N particles, energy correction ..." and, past 1e-12 g/cm^3, a "first core" line
+  (M, R90, infall/free-fall, dM/dt, T_c/reference with T_ref = 8 (1 + (rho/1e-13)^0.4) K).
+* Etot already adds back line cooling, escaping light (including dust emission from thin
+  levels), mass loss and cosmic-ray input, so any change in it is numerical.  Expected
+  for the 500k Bonnor-Ebert run: a slow fall of ~-4e35 to -1e36 erg per substep all run
+  (-3.483e41 -> -3.51e41 by switch-on, ~-3.56e41 at rho_c 3e-10 in be_500k_sph2), i.e.
+  ~2e-3 |Egrav| overall.  A rise, or a sudden step, means an energy error.
+* T_c/reference in the log assumes gamma = 7/5; below ~150 K the code's H2 has gamma ~5/3
+  (rotation frozen), so the ratio rises to ~2 in a correct first core.  Judge the core
+  temperature against the adiabat with the code's own gamma(T) instead (NEXT_STEPS.md,
+  be_500k_sph2).
+
+## Tests (tools/)
+
+Run from the project root; all take `STARSIM_ARCH=cuda` to use the GPU (default cpu):
+`$env:STARSIM_ARCH="cuda"; python tools\t_eq.py 60`
+* t_eq.py NBIG - Bonnor-Ebert sphere with no cooling/cosmic rays/dust coupling: Etot must
+  stay flat.  env KR = kinetic-pressure threshold (1.03e-18: ~1000 of 20000 particles
+  inside, tests the edge of the region; 1e-21: all), NP = particles.  Prints the parts
+  of the energy correction.
+* t_grid.py {static|contact|blast} n N levels - pressure tests without gravity.
+  env KPSCHEME=0 (grid) / 1 (grid, checked) / 2 (SPH), DTF time-step factor, R0, CON,
+  BOXC=1 centred fine box, NPRINT.  static: energy + grid-imprint measures; contact:
+  dense ball in pressure balance, isotropy at its surface; blast: isotropy.
+* t_self.py - force of a single particle on itself (grid schemes).
+* t_jets.py NBIG - from a checkpoint of a run in the core phase: energy per big step and
+  axis-vs-diagonal jet measures.  env CKPT_RUN (run folder with config.json), CKPT_FILE,
+  KPM=mesh|sph, CFLX (scales cfl and ff_frac).  Originally used ckpt_00018448 of the first
+  kinetic-pressure GPU run (not in this folder under that name - point CKPT_RUN/CKPT_FILE
+  at a real checkpoint).
+* t_probe.py - time-step limits and smoothing lengths after one SPH evaluation.
+* t_core.py NBIG - from a first-core checkpoint with SPH kinetic pressure (default: latest
+  in runs\be_500k_sph2_keep): viscous vs P dV heating by radius, axis-jet measure, then
+  NBIG big steps with dEtot, kp_fix and its parts kp_Rp.  env CKPT_RUN, CKPT_FILE, CFLX.
+* Older: t_cond.py (heat conduction of a hot ball), t_kp3d.py, t_kpgrad.py, t_kpdiag.py,
+  t_track.py, t_eleak.py, t_eops.py, proto_kp.py (1-D prototype).  Some point at run
+  folders from the original sandbox (runs/be3, runs/kpgpu).
+
+## Code map (starsim/)
+
+* run.py - CLI, Simulation (advance = one big step with hierarchical time steps),
+  diagnostics, checkpoints/snapshots, `_kp_energy_fix` (global energy correction).
+* dsmc.py - class Gas: particle fields; DSMC collisions (Larsen-Borgnakke internal
+  energy, chemistry: H2 dissociation, ionisation); splitting; kinetic-pressure
+  switch/collide (`kp_switch`, `kp_switch_fix`, `kp_collide`).
+* grid.py - class Mesh (one refinement level, N^3 cells): deposits, statistics cells,
+  gravity field, radiation coupling, `kick_rung` (gravity + pressure kicks and their
+  energy bookkeeping), the grid kinetic-pressure kernels.
+* hierarchy.py - nested levels, refinement/moving boxes, per-level time steps (incl. the
+  SPH Courant limit), `kp_forces`, `collide_levels`.
+* sph.py - KPSPH: neighbour lists on the nested grids, density with adaptive h
+  (Wendland C2, ~64 neighbours, grad-h factor), pair pressure forces, P dV heating, pair
+  viscosity, signal speeds.
+* microphysics.py, radpack.py / mg.py (FLD radiation, multigrid), presets.py,
+  eoslab.py (emergent EOS check), plot_run.py, viewer/ (WebGL viewer).
+* Taichi pitfalls met here: a `for` loop nested inside an `if` at the top of a kernel
+  runs serially (one GPU thread) - keep parallel loops at the top level; fields created
+  after kernels compile are fine, but don't swap a field attribute a compiled kernel uses;
+  a field attribute and a method with the same name collide silently.
+
+## Pressure modes (the central open topic)
+
+1. Default: pure DSMC - particles stream with their full velocity and collide in
+   statistics cells.  Fully emergent, but collision partners up to a cell apart conduct
+   heat (diffusivity ~ dx^2/dt), so a compressing core stays too cool and the second
+   collapse would start early.  More particles does not fix it (time grows ~N^0.2).
+2. `--kinetic-pressure [RHO]` (above 1e-13 g/cm^3 by default): each particle has a bulk
+   velocity v (moves it) and a random velocity w (does not); pressure = momentum flux
+   of the random motions, P = rho <w w>.  Removes the artificial conduction.
+   * `--kp-method mesh` (original): measured on the grids.  Imprints the grid (axis jets,
+     energy drift).  Kept for comparison only.
+   * `--kp-method mesh-checked`: test only.
+   * `--kp-method sph` (experimental, current): measured among ~64 neighbours, pair forces.
+     Without gravity: energy 1e-7, no grid pattern.  With gravity: validated on the GPU
+     through the first core (be_500k_sph2, 2 Dec): no energy rise, no axis jets.
+   Switch-on: a particle's velocity is split into the cell's mean flow and the cell's
+   thermal speed; energy differences go back to the newcomers (kp_switch_fix).
+   Global correction (`kp_R` -> "energy correction" in the log) should now stay small.
+
+## Current status (2 Dec 2026, morning)
+
+* be_500k_sph2 ran 12 h to rho_c 2.9e-10, T_c 403 K (first core 1.34e-2 M_sun, 3.2 AU).
+  The 1 Dec SPH fixes work on the GPU: no Etot rise, correction ~1e-4 per big step,
+  no axis jets, viscous heating <1% inside 2 AU, T_c at or below the code's own adiabat.
+  Results in NEXT_STEPS.md ("Second GPU run ...").  Restart checkpoints (switch-on,
+  early core, 1e-11, final) in runs\be_500k_sph2_keep; aborted first attempt in
+  runs\be_500k_sph2_abort1.  Resume with `--resume runs\be_500k_sph2`.
+* Open: Etot falls ~5e37 erg/yr in the core phase (1.7e-3 |Egrav| over the run); not
+  time-step error (cfl halved: same rate); suspected gravity at level boundaries.
+  T_c/reference in the log is the wrong yardstick (proposed replacement in NEXT_STEPS).
+  Speed: ~9 simulated yr per wall hour at the end.
+* Then: (a) measure whether running the internal-energy exchange at every leaf step
+  matters (review item 3, CHANGELOG); (b) GPU-run t_jets/t_eq variants; (c) second
+  collapse.  Later: magnetic fields - plan agreed in outline (SPMHD on the SPH particles,
+  divergence cleaning, Ohmic + ambipolar diffusion from a small ionisation network,
+  rotation + field initial conditions, staged tests: Brio-Wu, Alfven wave, Orszag-Tang,
+  field loop, collapse).  Its first decision (SPH pressure for all gas when the field is
+  on) still needs the owner's go-ahead.

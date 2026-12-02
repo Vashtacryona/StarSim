@@ -1,3 +1,6 @@
+import os as _o, sys as _s
+_s.path.insert(0, _o.path.dirname(_o.path.dirname(_o.path.abspath(__file__))))   # project root
+ARCH = _o.environ.get('STARSIM_ARCH', 'cpu')   # set STARSIM_ARCH=cuda to run on the GPU
 import json,numpy as np,os,time
 from starsim.run import Simulation
 cfg=json.load(open('runs/be3/config.json')); cfg.update(split=True,profile=False)

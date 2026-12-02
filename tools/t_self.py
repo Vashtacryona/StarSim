@@ -1,6 +1,9 @@
 # self-force of a single kinetic-pressure particle in an empty mesh, vs its position within a cell
+import os as _o, sys as _s
+_s.path.insert(0, _o.path.dirname(_o.path.dirname(_o.path.abspath(__file__))))   # project root
+ARCH = _o.environ.get('STARSIM_ARCH', 'cpu')   # set STARSIM_ARCH=cuda to run on the GPU
 import numpy as np, taichi as ti, os
-ti.init(arch=ti.cpu)
+ti.init(arch=getattr(ti, ARCH))
 from starsim.dsmc import Gas
 from starsim.hierarchy import Hierarchy
 g=Gas(16); H=Hierarchy(g,N=16,L=16.0,max_levels=1,radiation=False,gravity=False)
