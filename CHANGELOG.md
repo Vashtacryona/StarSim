@@ -1,0 +1,103 @@
+# Changelog
+
+What changed, why, and how it was checked.  Newest first.  Status: **default** (on for
+every run), **opt-in** (needs a flag), **test only**.  Details and numbers are in
+NEXT_STEPS.md under the same dates; the owner's requirements are in PRINCIPLES.md.
+
+## 1 Dec 2026
+
+* **SPH kinetic pressure: pair forces act on both particles at the edge of the
+  region** (opt-in, part of `--kp-method sph`).
+  Why: in the first GPU run (be_500k_sph) Etot rose by +3.5e39 erg within 330 yr of
+  the mode switching on.  The forces between a kinetic-pressure particle and a
+  free-streaming neighbour acted on the first only, so the envelope pushed the
+  infalling edge of the region without paying for the work.  Now both get the
+  force; the free-streaming particle's own P dV term and the work on its thermal
+  velocity go to the energy correction.
+  Check: tools/t_eq.py (no cooling, ~1000 of 20000 particles in the mode).  Etot
+  drift: one-sided 8e-5 |Egrav| and growing, two-sided flat at 3e-5.  CPU only.
+* **SPH kick bookkeeping includes the gravity kick** (opt-in, sph).
+  Why: the heating correction used the mean velocity of the pressure kick alone, so
+  a core in equilibrium (gravity and pressure kicks cancelling) was heated by
+  |g|^2 h^2 every kick.  Check: unchanged result for the gravity-free tests;
+  t_eq.py drift flattens.
+* **Particles can switch into the SPH mode below 1e-14 g/cm^3** (bug fix).  The
+  neighbour lists only took free-streaming particles above 1e-14, so a lower
+  `--kinetic-pressure` threshold never switched anything on.
+* Open problem, not fixed: the global energy correction is +3 to +6% per big step
+  while particles switch on; it conserves energy but gives it mostly to the hot core.
+
+## 29 Nov 2026
+
+* **`--kp-method sph`: grid-free kinetic pressure** (opt-in, experimental; new file
+  starsim/sph.py).
+  Why: the owner saw particles streaming in at box faces and grid-like structure.
+  The snapshot showed jets along the six grid axes (5-13x denser, +1 to +1.5 km/s
+  outward).  Cause: kinetic-pressure particles do not move with their random
+  velocity, and a pressure force computed on a grid imprints the grid on such
+  "cold" particles (finite-grid instability); a lone particle even pushes itself
+  towards cell faces.  The SPH method measures pressure among ~64 neighbours with
+  equal-and-opposite pair forces, so no grid enters.  Pressure stays the momentum
+  flux of the random motions, P = rho |w|^2 / 3, with no equation of state.
+  Checks (tools/t_grid.py, t_self.py): no gravity, energy kept to 1e-7, no grid
+  pattern (cell counts sub-Poisson), dense ball in pressure balance and blast
+  isotropic.  From the owner's checkpoint the axis outflow dropped within 0.5 yr,
+  but energy during the core's re-adjustment was not better than the grid method.
+  Parts of it, each with its reason:
+  * leapfrog energy correction (heating uses force-time velocity; the kick's extra
+    bulk energy comes out of the random motion) - without it energy drifted at first
+    order in the step;
+  * at switch-on a particle's random speed is its cell's thermal speed, not its own
+    Maxwellian draw (which would scatter its pressure by +-80%);
+  * internal-energy exchange uses the mean partition (no sampling noise); chemistry
+    uses the particle's own temperature and density;
+  * random energies inherited from the grid method are averaged over the kernel
+    once, conserving the total;
+  * particles with fewer than a quarter of the target neighbours stream freely;
+  * each level's time step is also limited by cfl x h / signal speed;
+  * h is at least 0.25 leaf cells (clumps left by the grid method had shrunk h and
+    the time step without limit).
+* **`--kp-method mesh-checked`** (test only): grid pressure using only cells with
+  enough particles, smoothed stencil.  Removed the self-force but not the pattern;
+  kept for comparison.
+* `--kp-ngb N` (neighbour count, default 64).
+* Energy diagnostics split into five parts (kick booking, relaxation, switching,
+  pressure-flux energy, gravity work).
+
+## 28 Nov 2026
+
+* **Log: time with more digits and simulated years per hour** (default).
+  Why: progress was hard to judge in the slow late phase.
+* **Speed diagnostic** (default): reports the fastest gas and why a step is short;
+  says "n/a" when no cell has 4+ particles.
+* **`--robust-dt`** (opt-in): time step from bulk + sound speed rather than the
+  single fastest particle; falls back to the fastest particle when no cell
+  qualifies (that case had given an unbounded step).
+* **Energy accounting when refinement levels are added or moved** (default): the
+  change in measured Egrav from re-meshing (eg_remesh) is no longer counted as a
+  physical energy change.  Why: Etot jumped at every refinement.
+* **Cause of the cool first core found**: free-streaming (DSMC) collisions conduct
+  heat across a whole collision cell per step, so the compressing core stays
+  nearly isothermal and the second collapse starts too early.  Options compared
+  (NEXT_STEPS.md, "Checks of the options"): more particles is infeasible (heat-loss
+  time grows only as N^0.2).
+* **`--low-conduction F`** (opt-in): caps the collision rate and pairs near
+  neighbours.
+* **`--kinetic-pressure [RHO]`** (opt-in, experimental; default method now named
+  `mesh`): above RHO (1e-13 g/cm^3) particles carry a bulk velocity that moves them
+  and a random velocity that does not; pressure from the grid-measured momentum
+  flux.  Heating changed from velocity-gradient stretching to the conservative
+  energy flux after the first version gained energy.  A global correction restores
+  the booked energy each big step.  Superseded in practice by `--kp-method sph`
+  (see 29 Nov).
+* **`--kp-split F`** (opt-in): splits dense gas down to F x the starting mass so the
+  pressure is resolved.
+* `--cfl`, `--ff-frac`, `--jeans-particles`, `--max-split` can be changed when
+  resuming.
+* Old checkpoints load after the new particle fields were added.
+
+## Before 28 Nov
+
+See NEXT_STEPS.md: the roadmap table and "Done in the second build session"
+(radiation on thick levels only, per-level gravity, hierarchical time steps,
+splitting, presets, viewer, checkpoints).

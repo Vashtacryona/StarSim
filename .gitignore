@@ -1,0 +1,7 @@
+﻿.venv/
+__pycache__/
+*.pyc
+runs/
+*.npz
+*.ssnp
+*.zip

@@ -1,0 +1,813 @@
+"""Headless runner: collapse of an isolated cloud with self-gravity, DSMC gas
+microphysics, heating/cooling and implicit FLD radiation.
+
+    python -m starsim.run --preset bonnor_ebert --out runs/be1
+    python -m starsim.run --resume runs/be1            # continue from latest checkpoint
+    python -m starsim.run --list-presets
+
+While running:  p = pause (writes a checkpoint, then r = resume, q = quit),
+                s = snapshot now, q = save checkpoint and quit, Ctrl+C = same as q.
+The same commands can be written into  <run>/control.txt  (pause / resume / stop / snapshot).
+
+Snapshots are written every 0.05 dex of central density and every
+--snap-dt free-fall times, whichever comes first; checkpoints every
+--ckpt-min minutes of wall-clock time.
+"""
+import argparse, json, os, sys, time, glob, signal
+import numpy as np
+
+from .constants import AU, yr, M_sun, G, k_B, m_H, a_rad, CodeUnits
+from . import presets as P
+
+SNAP_MAGIC = b"SSNP"
+
+
+# ----------------------------------------------------------------- utilities
+class Keys:
+    """Non-blocking key reader (Windows msvcrt; POSIX termios when a tty)."""
+    def __init__(self):
+        self.win = os.name == "nt"
+        self.ok = sys.stdin.isatty()
+        if self.ok and not self.win:
+            import termios, tty
+            self.fd = sys.stdin.fileno(); self.old = termios.tcgetattr(self.fd); tty.setcbreak(self.fd)
+
+    def get(self):
+        if not self.ok:
+            return None
+        if self.win:
+            import msvcrt
+            return msvcrt.getwch().lower() if msvcrt.kbhit() else None
+        import select
+        r, _, _ = select.select([sys.stdin], [], [], 0)
+        return sys.stdin.read(1).lower() if r else None
+
+    def close(self):
+        if self.ok and not self.win:
+            import termios
+            termios.tcsetattr(self.fd, termios.TCSADRAIN, self.old)
+
+
+def checkpoints(out):
+    """complete checkpoints of a run, oldest first (half-written temporary files excluded)"""
+    return sorted(p for p in glob.glob(os.path.join(out, "checkpoints", "ckpt_*.npz")) if ".tmp" not in p)
+
+
+def keep_awake(on=True):
+    """Stop Windows from sleeping while a run is going."""
+    if os.name == "nt":
+        import ctypes
+        ES_CONTINUOUS, ES_SYSTEM_REQUIRED = 0x80000000, 0x00000001
+        ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS | (ES_SYSTEM_REQUIRED if on else 0))
+
+
+def write_snapshot(path, header, arrays):
+    """Binary snapshot: magic, u32 header length, JSON header, raw arrays.
+    The header lists each array's name, dtype, shape and byte offset."""
+    meta = []; off = 0; blobs = []
+    for name, a in arrays.items():
+        a = np.ascontiguousarray(a)
+        meta.append(dict(name=name, dtype=a.dtype.str, shape=list(a.shape), offset=off))
+        blobs.append(a.tobytes()); off += len(blobs[-1])
+        pad = (-off) % 8; blobs.append(b"\0" * pad); off += pad
+    header = dict(header, arrays=meta)
+    hb = json.dumps(header).encode()
+    hb += b" " * ((-len(hb) - 8) % 8)
+    with open(path + ".tmp", "wb") as f:
+        f.write(SNAP_MAGIC); f.write(np.uint32(len(hb)).tobytes()); f.write(hb)
+        for b in blobs:
+            f.write(b)
+    os.replace(path + ".tmp", path)
+
+
+# --------------------------------------------------------------------- sim
+class Simulation:
+    def __init__(self, cfg, state=None):
+        import taichi as ti
+        self.cfg = cfg
+        kw = dict(device_memory_fraction=0.7) if cfg["arch"] == "cuda" else {}
+        if cfg.get("kernel_profiler"):
+            kw["kernel_profiler"] = True
+        ti.init(arch=getattr(ti, cfg["arch"]), random_seed=cfg.get("seed", 0), offline_cache=True,
+                log_level=ti.ERROR, **kw)
+        from .dsmc import Gas
+        from . import grid as _grid
+        _grid.RAD_FP = ti.f64 if cfg.get("rad_fp64", False) else ti.f32
+        _grid.RAD_SOLVER = cfg.get("rad_solver", "jacobi")
+        from .hierarchy import Hierarchy
+        n = cfg["particles"]
+        self.n_cap = int(n * cfg.get("split_factor", 3.0)) + 16 if cfg.get("split", False) else int(n * 1.05) + 16
+        if state is not None and "m" in state:
+            self.n_cap = max(self.n_cap, len(state["m"]) + 16)
+        self.gas = Gas(self.n_cap, sigma=cfg["sigma"], z_rot=cfg["z_rot"])
+        self.H = Hierarchy(self.gas, N=cfg["grid"], L=cfg["box_AU"], max_levels=cfg.get("max_levels", 12),
+                           refine_jeans=cfg.get("refine_jeans", 8.0), n_min=cfg.get("n_min", 8),
+                           Z=cfg["Z"], zeta_cr=cfg["zeta_cr"], radiation=cfg["radiation"], gravity=True,
+                           T_bg=cfg.get("T_bg", 2.725))
+        self.mesh = self.H.root
+        from .prof import Prof
+        self.prof = Prof(cfg.get("profile", False))
+        self.t = 0.0; self.step = 0
+        self.last_snap_logrho = -99; self.last_snap_t = -1e99; self.snap_count = 0
+        self.history = []
+        if state is None:
+            self._init_from_preset()
+        else:
+            self._load(state)
+
+    # ------------------------------------------------------------- set-up
+    def _init_from_preset(self):
+        c = self.cfg
+        d = P.PRESETS[c["preset"]](c["particles"], **c["preset_args"])
+        T = d["T"]
+        n = len(d["m"])
+        g = self.gas
+        g.init_uniform(n, T, 1.0, 0.0, e_frac=1.0, mass=1.0, seed=c.get("seed", 0))
+        st = g.get_state()
+        st["x"] = d["x"].astype(np.float32)
+        st["v"] = (st["v"] + d["v"]).astype(np.float32)        # thermal + bulk
+        st["m"] = d["m"].astype(np.float32)
+        g.set_state(st)
+        self.mesh.Td.fill(T)
+        self.info = d["info"]
+        self.m0 = float(d["m"].mean())
+        rho_mean = d["m"].sum() * M_sun / (4 / 3 * np.pi * (d["R"] * AU) ** 3)
+        self.t_ff0 = np.sqrt(3 * np.pi / (32 * G * rho_mean)) / yr
+        print(self.info); print(f"mean-density free-fall time {self.t_ff0:.3e} yr")
+
+    def _load(self, st):
+        self.gas.set_state({k: st[k] for k in self.gas.FIELDS if k in st})
+        self.H.load(st)
+        meta = json.loads(str(st["meta"]))
+        for k in ("t", "step", "last_snap_logrho", "last_snap_t", "snap_count", "t_ff0", "info", "m0"):
+            setattr(self, k, meta.get(k, getattr(self, k, None)))
+        self.eg_remesh = meta.get("eg_remesh", 0.0)
+        if getattr(self, "m0", None) is None:
+            self.m0 = float(st["m"][st["m"] > 0].max())
+        self.history = meta.get("history", [])
+        print(f"resumed at t = {self.t:.4e} yr, step {self.step}")
+
+    # ----------------------------------------------------------- checkpoint
+    def checkpoint(self, out):
+        os.makedirs(os.path.join(out, "checkpoints"), exist_ok=True)
+        st = self.gas.get_state()
+        meta = dict(t=self.t, step=self.step, m0=self.m0, last_snap_logrho=self.last_snap_logrho,
+                    last_snap_t=self.last_snap_t, snap_count=self.snap_count, t_ff0=self.t_ff0,
+                    info=self.info, history=self.history[-5000:], eg_remesh=getattr(self, "eg_remesh", 0.0))
+        bad = int(self.gas.count_nonfinite())
+        if bad:
+            print(f"  checkpoint NOT written: {bad} particles have non-finite values", flush=True)
+            return None
+        path = os.path.join(out, "checkpoints", f"ckpt_{self.step:08d}.npz")
+        tmp = path + ".tmp.npz"
+        try:
+            # written to a temporary file and renamed only when complete: a crash or power
+            # cut during the write leaves the previous checkpoints intact
+            np.savez(tmp, meta=json.dumps(meta), **self.H.state(), **st)
+            os.replace(tmp, path)
+        except OSError as e:                 # e.g. disk full: keep running, keep the old ones
+            print(f"  warning: checkpoint not written ({e}); the previous ones are kept", flush=True)
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            return None
+        for o in checkpoints(out)[:-3]:
+            os.remove(o)
+        return path
+
+    # -------------------------------------------------------------- physics
+    def diagnostics(self):
+        H = self.H; g = self.gas
+        rho_c, T_c, Td_c, lev = H.peak()
+        st = g.get_state(); w = st["m"] > 0
+        Mg = st["m"][w].astype(np.float64) * M_sun
+        v = st["v"][w].astype(np.float64) * 1e5
+        vw = st["w"][w].astype(np.float64) * 1e5 if "w" in st else 0 * v
+        Ekin = 0.5 * (Mg * ((v ** 2).sum(1) + (vw ** 2).sum(1))).sum()   # bulk + thermal translation
+        Eint = (Mg * st["e"][w] * 1e10).sum()
+        f2 = st["f2"][w]; fi = st["fi"][w]
+        Echem = (Mg * (g.eD * (1 - f2 - fi) + (g.eD + g.eI) * fi) * 1e10).sum()
+        Egrav = H.potential_energy()
+        Erad = H.radiation_energy()
+        tal = H.tally()
+        d = dict(t=self.t, step=self.step, rho_max=rho_c, T_c=T_c, Td_c=Td_c, levels=len(H.levels),
+                 dx_min_AU=H.finest.dx, Ekin=Ekin, Eint=Eint, Echem=Echem, Egrav=Egrav, Erad=Erad,
+                 CR_in=tal[0], line_out=tal[1], rad_out=tal[2], mass_out_E=tal[5], clamp=tal[6], n=int(w.sum()))
+        # eg_remesh: change of the measured gravitational energy when levels were added or
+        # moved (a finer mesh resolves a deeper potential; that is not energy the gas gained)
+        d["Etot"] = Ekin + Eint + Echem + Egrav + Erad + tal[1] + tal[2] + tal[5] - tal[0] - tal[6] \
+            - getattr(self, "eg_remesh", 0.0)
+        d.update(self.first_core(st, w))
+        return d
+
+    FC_RHO = 1e-12           # [g/cm^3] gas denser than this counts as first core
+
+    def first_core(self, st, w):
+        """The first core: gas whose (statistics-cell) density exceeds FC_RHO.
+        Mass [M_sun], radius holding 90% of it [AU], its mass-weighted infall speed
+        over the free-fall speed at that radius (well below 1: held up by pressure),
+        and the mass growth rate since the previous call [M_sun/yr]."""
+        g = self.gas; n = g.n[None]
+        rho = g.rho_p.to_numpy()[:n][w]
+        core = rho >= self.FC_RHO
+        out = dict(fc_M=0.0, fc_R=0.0, fc_vr=0.0, fc_Mdot=0.0)
+        if core.sum() >= 16:
+            m = st["m"][w][core].astype(np.float64); x = st["x"][w][core].astype(np.float64)
+            v = st["v"][w][core].astype(np.float64)
+            c = (m[:, None] * x).sum(0) / m.sum(); vc = (m[:, None] * v).sum(0) / m.sum()
+            r = np.linalg.norm(x - c, axis=1)
+            o = np.argsort(r); cm = np.cumsum(m[o]) / m.sum()
+            R = float(r[o][np.searchsorted(cm, 0.9)])
+            vr = ((v - vc) * (x - c)).sum(1) / np.maximum(r, 1e-12)            # km/s, + outward
+            M = float(m.sum())
+            vff = np.sqrt(2 * G * M * M_sun / max(R * AU, 1e-30)) / 1e5          # km/s
+            out.update(fc_M=M, fc_R=R, fc_vr=float(-(m * vr).sum() / M / max(vff, 1e-30)))
+        prev = getattr(self, "_fc_prev", None)
+        if prev is not None and self.t > prev[0]:
+            out["fc_Mdot"] = (out["fc_M"] - prev[1]) / (self.t - prev[0])
+        self._fc_prev = (self.t, out["fc_M"])
+        return out
+
+    def advance(self):
+        """One synchronised step.  With hierarchical time steps (default) this is a
+        "big step" of 2^S fine sub-steps: every particle drifts each sub-step, but
+        is kicked, collided and heated/cooled only with the step of its own level
+        (dt_fine * 2^rung), so coarse levels cost little.  Gravity of a level is
+        recomputed when its step ends.  Returns the time advanced [yr]."""
+        if not self.cfg.get("hts", True):
+            return self._advance_global()
+        H = self.H; g = self.gas; pr = self.prof
+        pr.start()
+        if self.step == 0:
+            H.deposit(); H.gravity()
+        if not getattr(self, "_locals_ok", False):     # particles' local density/temperature
+            H.deposit()                                  # (not in checkpoints) before the first step
+            R, off = H.random_lattice()
+            for l in H.levels:
+                l.particle_locals(R, off, H.M)
+            self._locals_ok = True
+            if H.kp_on:
+                H.kp_setup(); H.kp_forces()
+        cfl, ff = self.cfg["cfl"], self.cfg["ff_frac"]
+        dts_lev = H.level_timesteps(cfl, ff)
+        dtf, s = H.rungs(dts_lev, int(self.cfg.get("max_rung", 6)))
+        # Integer time: the big step is 2^U units.  Level k steps 2^rl[k] units.  Each level
+        # re-evaluates its step whenever it is synchronised and may shrink it (by powers of
+        # two, down to 2^-X of the initial finest step) at any point in the big step, so a
+        # core that contracts during a big step is followed.
+        X = int(self.cfg.get("rung_depth", 10))
+        S = int(s.max()); U = S + X; T = 1 << U
+        unit = dtf / (1 << X)                           # [yr]
+        rl = (s + X).astype(int)
+        self.rungs = s
+        sl = np.zeros(64, np.int32)
+        sl[:len(rl)] = rl; g.s_lev.from_numpy(sl)
+        g.set_rungs()
+        pr.lap("timestep")
+        t0 = self.t; tau = 0; lost = 0; nsub = 0
+        nl = len(H.levels)
+        while tau < T:
+            rmin = min(int(g.min_rung()), int(rl.min()))
+            h = (1 << rmin) - tau % (1 << rmin)
+            for l in H.levels:                          # opening half kicks
+                l.kick_rung(tau, unit)
+            lost += H.root.drift(h * unit)
+            tau += h; nsub += 1
+            self.t = t0 + tau * unit
+            pr.lap("kick+drift")
+            sync = [k for k in range(nl) if tau % (1 << int(rl[k])) == 0]
+            rad_now = self.cfg["radiation"] and ((self.step + 1) % self.cfg.get("rad_every", 4) == 0 or tau == T)
+            # statistics sums only where they are used this sub-step: levels whose step
+            # ends (collisions, heating/cooling) or all of them before a radiation solve
+            stat_lv = None if (rad_now or H.safe_mode) else set(sync)
+            H.deposit(stat_levels=stat_lv)
+            pr.lap("deposit")
+            H.gravity(due_levels=set(sync))
+            pr.lap("gravity")
+            if H.kp_on:
+                H.kp_forces(set(sync))
+                pr.lap("kinetic pressure")
+            for l in H.levels:                          # closing half kicks
+                l.kick_rung(tau, unit)
+            dts_due = [(1 << int(rl[k])) * unit * yr if k in sync else 0.0 for k in range(nl)]
+            if tau < T and sync:
+                # synchronised levels re-evaluate their step (coarse to fine): no finer
+                # level steps longer than its parent; a step can only grow where aligned
+                tz = (tau & -tau).bit_length() - 1
+                new = H.level_timesteps(cfl, ff, set(sync))
+                for k in sync:
+                    r = int(np.floor(np.log2(max(new[k], unit) / unit))) if np.isfinite(new[k]) else U
+                    r = min(r, tz, int(rl[k - 1]) if k > 0 else U)
+                    rl[k] = max(r, 0)
+                for k in sorted(sync, reverse=True):
+                    if k - 1 in sync:
+                        rl[k - 1] = min(rl[k - 1], rl[k] + 1)
+                sl[:nl] = rl; g.s_lev.from_numpy(sl)
+                g.reassign_rungs(tau, tz)
+            pr.lap("timestep")
+            H.collide_levels(dts_due)
+            pr.lap("collisions")
+            self.step += 1
+            if self.step % 5 == 0:
+                self._split()                            # uses this sub-step's collision pairs
+                pr.lap("splitting")
+            H.deposit(stat_levels=stat_lv)
+            H.thermal_levels(dts_due)
+            pr.lap("heating/cooling")
+            # radiation: implicit, solved every rad_every sub-steps and at the end of the big step
+            # (no new deposit: heating/cooling changes neither masses nor the particles'
+            # statistics-cell temperatures that the radiation reads)
+            self.rad_dt = getattr(self, "rad_dt", 0.0) + h * unit * yr
+            if rad_now:
+                if H.safe_mode:
+                    H.deposit()
+                self.cg_it = H.radiation(self.rad_dt)
+                self.rad_dt = 0.0
+                pr.lap("radiation")
+            pr.step_done()
+            if pr.on and self.step % 50 == 0:
+                print(pr.report() + f"  [levels {nl}, level steps "
+                      f"{[float(f'{(1 << int(r)) * unit:.3g}') for r in rl]} yr, "
+                      f"radiation CG iterations {getattr(self, 'cg_it', [])}]", flush=True)
+                if self.step % 250 == 0:
+                    rep = H.speed_report()
+                    if rep:
+                        print("  " + rep, flush=True)
+            pr.start()
+        self.t = t0 + T * unit
+        if H.kp_on:
+            self._kp_energy_fix()
+        self._after_step(lost, nsub)
+        return T * unit
+
+    def _kp_energy_fix(self):
+        """Kinetic-pressure particles: the mesh's P dV heating and its pressure work on
+        the bulk motion (and the relaxation towards the interpolated mean flow) agree
+        only up to discretisation noise.  The big step's net mismatch, booked in kp_R,
+        goes back into the random motion of all kinetic-pressure particles alike, so
+        energy is conserved."""
+        g = self.gas
+        R = float(g.kp_R[None]); g.kp_R[None] = 0.0
+        Ew, nkp = g.kp_energy()
+        self.n_kp = int(nkp)
+        if Ew > 0 and R != 0:
+            s2 = max(1.0 + R / Ew, 0.25)
+            g.kp_scale(float(np.sqrt(s2)))
+            self.kp_fix = R / Ew
+        else:
+            self.kp_fix = 0.0
+
+    def _after_step(self, lost, nsub):
+        """at a synchronisation point: compaction, splitting, refinement, recentring"""
+        H = self.H; g = self.gas; pr = self.prof
+        bad = int(g.count_nonfinite())
+        if bad:
+            raise FloatingPointError(f"{bad} particles have non-finite positions/velocities/energies "
+                                     f"after step {self.step}")
+        self.n_lost = getattr(self, "n_lost", 0) + lost
+        compacted = False
+        if self.n_lost > 0.01 * g.n[None]:
+            g.compact()
+            H.deposit()                  # compaction re-orders particles: re-label their levels
+            self.n_lost = 0
+            compacted = True
+        if nsub == 1 and self.step % 5 == 0 and not compacted:
+            self._split()                # global stepping: the step's collision pairs
+        pr.lap("splitting")
+        eg0 = H.potential_energy()
+        refined, cells = H.maybe_refine()
+        # kinetic-pressure mode needs the pressure profile resolved, and a collapsing
+        # core can outrun one new level per big step: allow a few at once
+        extra = 0
+        while refined and H.kp_on and extra < 3:
+            H.deposit()
+            again, cells = H.maybe_refine()
+            if not again:
+                break
+            extra += 1
+        last = getattr(self, "_last_recenter", 0)
+        moved = []
+        if self.step - last >= 10 and len(H.levels) > 1:
+            self._last_recenter = self.step
+            moved = H.recenter()
+        if moved:
+            print(f"  moved refinement levels {moved[0]}-{moved[-1]} to follow the core "
+                  f"(finest box now centred at {np.round(H.finest.center, 3).tolist()} AU)")
+        if refined:
+            print(f"  added refinement level{'s' if extra else ''} {len(H.levels)-1-extra}"
+                  f"{'-' + str(len(H.levels)-1) if extra else ''}: finest box {H.finest.L:.4g} AU, cells {H.finest.dx:.4g} AU")
+        if refined or moved:
+            H.deposit(); H.gravity()
+            self.eg_remesh = getattr(self, "eg_remesh", 0.0) + (H.potential_energy() - eg0)
+        if H.kp_on and (refined or moved or compacted):
+            # per-particle pressure force and velocity gradient: particles were re-ordered
+            # (compaction) or the levels changed
+            if not (refined or moved):
+                H.deposit()
+            H.kp_setup(); H.kp_forces()
+        pr.lap("refine")
+
+    def _split(self):
+        """split particles where the local Jeans mass holds fewer than jeans_particles
+        of them, down to m0 / max_split (on the current collision pairs)"""
+        if not self.cfg.get("split", False):
+            return
+        g = self.gas
+        made = g.split(float(self.cfg.get("jeans_particles", 1000.0)),
+                       float(self.m0) / float(self.cfg.get("max_split", 256)), self.n_cap)
+        if g.n[None] > self.n_cap:
+            g.n[None] = self.n_cap
+        if made:
+            self.H.deposit()
+            if g.n[None] >= self.n_cap and not getattr(self, "_cap_warned", False):
+                print("  note: particle capacity reached; no further splitting (raise --split-factor)")
+                self._cap_warned = True
+
+    def _advance_global(self):
+        """the original scheme: every particle steps with the smallest level step"""
+        H = self.H; g = self.gas; pr = self.prof
+        pr.start()
+        if self.step == 0:
+            H.deposit(); H.gravity()
+        dt = H.timestep(self.cfg["cfl"], self.cfg["ff_frac"]); dts = dt * yr
+        pr.lap("timestep")
+        H.kick(0.5 * dt)
+        lost = H.root.drift(dt)
+        pr.lap("kick+drift")
+        H.deposit()
+        pr.lap("deposit")
+        H.gravity(self.step)
+        pr.lap("gravity")
+        H.kick(0.5 * dt)
+        H.collide(dts)
+        pr.lap("collisions")
+        H.deposit()
+        H.thermal(dts)
+        pr.lap("heating/cooling")
+        self.rad_dt = getattr(self, "rad_dt", 0.0) + dts
+        if self.cfg["radiation"] and (self.step % self.cfg.get("rad_every", 4) == 0):
+            H.deposit()
+            self.cg_it = H.radiation(self.rad_dt)
+            self.rad_dt = 0.0
+            pr.lap("radiation")
+        self.t += dt; self.step += 1
+        self._after_step(lost, 1)
+        pr.step_done()
+        if pr.on and self.step % 50 == 0:
+            print(pr.report() + f"  [levels {len(H.levels)}, radiation CG iterations {getattr(self, 'cg_it', [])}]",
+                  flush=True)
+        return dt
+
+    def central_particle_mass(self):
+        """median mass of the particles in the finest box [M_sun]"""
+        g = self.gas; n = g.n[None]
+        lev = g.lev_leaf.to_numpy()[:n]; m = g.m.to_numpy()[:n]
+        w = (lev == len(self.H.levels) - 1) & (m > 0)
+        return float(np.median(m[w])) if w.any() else float(self.m0)
+
+    def snapshot(self, out, reason=""):
+        m = self.mesh; g = self.gas; H = self.H
+        os.makedirs(os.path.join(out, "snapshots"), exist_ok=True)
+        st = g.get_state(); w = st["m"] > 0
+        R, off = H.random_lattice()
+        for l in H.levels:
+            l.particle_locals(R, off, H.M)
+        rho_p = g.rho_p.to_numpy()[:g.n[None]][w]; T_p = g.T_p.to_numpy()[:g.n[None]][w]
+        lev = g.lev_leaf.to_numpy()[:g.n[None]][w].astype(np.int8)
+        d = self.diagnostics()
+        N = m.N; k = N // 2; fz = H.finest
+        hdr = dict(version=1, t_yr=float(self.t), step=int(self.step), reason=reason, info=self.info, t_ff0_yr=self.t_ff0,
+                   box_AU=m.L, grid=N, levels=[dict(center=list(map(float, l.center)), L=l.L) for l in H.levels],
+                   units=dict(x="AU", v="km/s", rho="g/cm^3", T="K", E_rad="erg/cm^3", m="M_sun"),
+                   Z=float(self.cfg.get("Z", 0.02)),
+                   diag={k2: (float(v2) if isinstance(v2, (int, float, np.floating, np.integer)) else v2)
+                         for k2, v2 in d.items()})
+        arrays = dict(x=st["x"][w].astype(np.float32), v=st["v"][w].astype(np.float16),
+                      m=st["m"][w].astype(np.float32),
+                      rho=rho_p.astype(np.float32), T=T_p.astype(np.float32),
+                      f2=st["f2"][w].astype(np.float16), fi=st["fi"][w].astype(np.float16),
+                      slice_rho=m.rho.to_numpy()[:, :, k].astype(np.float32),
+                      slice_T=m.T.to_numpy()[:, :, k].astype(np.float32),
+                      slice_Erad=m.E.to_numpy()[:, :, k].astype(np.float32), lev=lev,
+                      fslice_rho=fz.rho.to_numpy()[:, :, k].astype(np.float32),
+                      fslice_T=fz.T.to_numpy()[:, :, k].astype(np.float32),
+                      fslice_Erad=fz.E.to_numpy()[:, :, k].astype(np.float32))
+        path = os.path.join(out, "snapshots", f"snap_{self.snap_count:05d}.ssnp")
+        write_snapshot(path, hdr, arrays)
+        self.snap_count += 1
+        return path, d
+
+
+def default_config(a):
+    return dict(preset=a.preset, preset_args=json.loads(a.preset_args), particles=a.particles, grid=a.grid,
+                box_AU=None, arch=a.arch, sigma=2e-15, z_rot=5.0, Z=0.02, zeta_cr=a.zeta_cr,
+                radiation=not a.no_radiation, cfl=a.cfl or 0.3, ff_frac=a.ff_frac or 0.02, snap_dlogrho=0.05, snap_dt_ff=0.02, snap_wall_min=10,
+                ckpt_min=a.ckpt_min if a.ckpt_min is not None else 20.0, max_hours=a.max_hours if a.max_hours is not None else 12.0, seed=a.seed, jeans_cells=4.0, T_bg=a.t_bg,
+                max_levels=a.max_levels if a.max_levels is not None else 12, refine_jeans=8.0, n_min=8, profile=a.profile,
+                rad_fp64=a.rad_fp64, rad_every=a.rad_every, rad_solver=a.rad_solver,
+                hts=not a.no_hts, max_rung=a.max_rung,
+                split=not a.no_split, split_factor=a.split_factor,
+                jeans_particles=a.jeans_particles if a.jeans_particles is not None else 1000.0,
+                max_split=a.max_split if a.max_split is not None else 256.0,
+                coll_f=a.low_conduction or 0.0, kp_rho=a.kinetic_pressure or 0.0,
+                kp_split=a.kp_split or 0.0, kp_method=a.kp_method or "mesh", kp_ngb=a.kp_ngb or 64)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--preset", default="bonnor_ebert", choices=sorted(P.PRESETS))
+    ap.add_argument("--preset-args", default="{}", help='JSON, e.g. {"mass": 2, "beta": 0.02}')
+    ap.add_argument("--particles", type=int, default=200000)
+    ap.add_argument("--grid", type=int, default=64)
+    ap.add_argument("--arch", default="cuda", help="cuda (NVIDIA), vulkan or cpu")
+    ap.add_argument("--zeta-cr", type=float, default=3e-17, help="cosmic-ray ionisation rate [1/s]")
+    ap.add_argument("--no-radiation", action="store_true")
+    ap.add_argument("--t-bg", type=float, default=2.725,
+                    help="temperature of the radiation bathing the box [K]; 2.725 = CMB only (isolated). "
+                         "~8-10 mimics the dust heating of the interstellar radiation field")
+    ap.add_argument("--max-levels", type=int, default=None,
+                    help="maximum number of nested refinement levels; default 12")
+    ap.add_argument("--ckpt-min", type=float, default=None,
+                    help="minutes of wall-clock time between checkpoints (default 20; can be changed on --resume)")
+    ap.add_argument("--max-hours", type=float, default=None,
+                    help="stop (with a checkpoint) after this many hours of wall-clock time; default 12")
+    ap.add_argument("--max-steps", type=int, default=0)
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--out", default="runs/run1")
+    ap.add_argument("--resume", default=None, help="run folder to resume from its latest checkpoint")
+    ap.add_argument("--list-presets", action="store_true")
+    ap.add_argument("--profile", action="store_true", help="every 50 steps, print milliseconds spent in each part")
+    ap.add_argument("--no-split", action="store_true",
+                    help="do not split particles (by default particles split in two wherever the local "
+                         "Jeans mass holds fewer than --jeans-particles of them)")
+    ap.add_argument("--split", action="store_true",
+                    help="turn splitting on when resuming a run that was started without it")
+    ap.add_argument("--jeans-particles", type=float, default=None,
+                    help="target number of particles per local Jeans mass (splitting); default 1000; "
+                         "can be raised when resuming")
+    ap.add_argument("--max-split", type=float, default=None,
+                    help="lightest particle allowed: starting mass / this; default 256; can be changed "
+                         "when resuming")
+    ap.add_argument("--kinetic-pressure", type=float, nargs="?", const=1e-13, default=None, metavar="RHO",
+                    help="kinetic-pressure mode for gas denser than RHO g/cm^3 (default 1e-13): particles move "
+                         "with their bulk velocity; their random velocities give the pressure through the mesh "
+                         "(no equation of state) and no longer carry heat between particles.  Kept by the "
+                         "run once set; --kinetic-pressure 0 switches it off")
+    ap.add_argument("--cfl", type=float, default=None,
+                    help="Courant factor of the time steps (default 0.3); smaller = more accurate energy "
+                         "in a deep collapse, proportionally slower; can be changed when resuming")
+    ap.add_argument("--ff-frac", type=float, default=None,
+                    help="time step limit as a fraction of the local free-fall time (default 0.02); "
+                         "can be changed when resuming")
+    ap.add_argument("--kp-split", type=float, default=None, metavar="F",
+                    help="with --kinetic-pressure: split particles in the kinetic-pressure gas down to F x the "
+                         "starting particle mass (e.g. 0.0625), so the core's pressure profile is resolved; "
+                         "kept by the run once set; 0 switches it off")
+    ap.add_argument("--kp-method", choices=["mesh", "mesh-checked", "sph"], default=None,
+                    help="with --kinetic-pressure: how the pressure of the particles' random motion is measured. "
+                         "mesh (default, the original): on the refinement grids - imprints the grid (jets along "
+                         "the axes, energy drift); mesh-checked: grids, but only cells with enough particles, "
+                         "smoothed stencil (test only); sph: among ~--kp-ngb nearest neighbours, pair forces, "
+                         "no grid (experimental, recommended).  Kept by the run once set")
+    ap.add_argument("--kp-ngb", type=int, default=None,
+                    help="with --kp-method sph: neighbours inside a particle's kernel (default 64)")
+    ap.add_argument("--low-conduction", type=float, nargs="?", const=2.0, default=None, metavar="F",
+                    help="collisions that limit the particle method's artificial heat conduction: a "
+                         "pair a distance d apart collides at most at the rate F <g>/d (default F=2), "
+                         "and partners are near neighbours inside the collision cell.  Kept by the "
+                         "run once set; --low-conduction 0 switches it off")
+    ap.add_argument("--split-factor", type=float, default=3.0,
+                    help="particle capacity for splitting, as a multiple of --particles; default 3")
+    ap.add_argument("--safe", action="store_true",
+                    help="(now the default; kept so older commands still work)")
+    ap.add_argument("--fast-radiation", action="store_true",
+                    help="radiation solver with all thick levels in one set of arrays (radpack.py): "
+                         "same results, far fewer GPU launches and waits.  Check it first with "
+                         "python -m starsim.radbench <run> --compare")
+    ap.add_argument("--robust-dt", action="store_true",
+                    help="Courant time step from the gas (largest cell bulk speed + sound speed) instead "
+                         "of the fastest single particle; can be switched on when resuming")
+    ap.add_argument("--experimental-fast", action="store_true",
+                    help="experimental speed-ups (device-side solver scalars, partial statistics); "
+                         "they produced NaNs on a GTX 1050 - for testing only")
+    ap.add_argument("--no-hts", action="store_true",
+                    help="no hierarchical time steps: every particle steps with the finest level's step")
+    ap.add_argument("--max-rung", type=int, default=6,
+                    help="hierarchical time steps: coarsest step at most 2^this x the finest; default 6")
+    ap.add_argument("--rad-every", type=int, default=4,
+                    help="solve the (implicit) radiation every N steps with the accumulated time step")
+    ap.add_argument("--rad-solver", default="jacobi", choices=["jacobi", "mg"],
+                    help="radiation preconditioner: jacobi (cheap iterations) or mg (multigrid, fewer iterations)")
+    ap.add_argument("--rad-fp64", action="store_true",
+                    help="64-bit radiation solver (more accurate far from the core; much slower on GeForce cards)")
+    a = ap.parse_args(argv)
+    if a.list_presets:
+        for k, f in P.PRESETS.items():
+            print(f"{k:22s} {f.__doc__.strip().splitlines()[0] if f.__doc__ else ''}")
+        return
+    if a.resume:
+        out = a.resume
+        cfg = json.load(open(os.path.join(out, "config.json")))
+        if a.arch: cfg["arch"] = a.arch
+        cfg["profile"] = a.profile
+        cfg["rad_solver"] = a.rad_solver
+        # limits that may be changed when resuming
+        if a.max_levels is not None: cfg["max_levels"] = a.max_levels
+        if a.max_hours is not None: cfg["max_hours"] = a.max_hours
+        if a.split: cfg["split"] = True
+        if a.no_hts: cfg["hts"] = False
+        cfg.setdefault("max_rung", a.max_rung)
+        if a.no_split: cfg["split"] = False
+        cfg.setdefault("jeans_particles", 1000.0); cfg.setdefault("max_split", 256.0)
+        if a.jeans_particles is not None: cfg["jeans_particles"] = a.jeans_particles
+        if a.max_split is not None: cfg["max_split"] = a.max_split
+        if a.low_conduction is not None: cfg["coll_f"] = a.low_conduction
+        if a.kinetic_pressure is not None: cfg["kp_rho"] = a.kinetic_pressure
+        if a.kp_split is not None: cfg["kp_split"] = a.kp_split
+        if a.kp_method is not None: cfg["kp_method"] = a.kp_method
+        if a.kp_ngb is not None: cfg["kp_ngb"] = a.kp_ngb
+        if a.cfl is not None: cfg["cfl"] = a.cfl
+        if a.ff_frac is not None: cfg["ff_frac"] = a.ff_frac
+        if a.split: cfg["split_factor"] = a.split_factor
+        if a.ckpt_min is not None: cfg["ckpt_min"] = a.ckpt_min
+        ck = checkpoints(out)
+        if not ck:
+            sys.exit("no checkpoint found in " + out)
+        sim = None
+        for path in reversed(ck):            # newest first; fall back if one is damaged
+            try:
+                state = dict(np.load(path, allow_pickle=False))
+                json.loads(str(state["meta"]))
+                for k in ("x", "v", "e", "m"):
+                    if k in state and not np.all(np.isfinite(state[k])):
+                        raise ValueError(f"non-finite values in '{k}' (a run that went wrong)")
+            except Exception as e:
+                print(f"  warning: checkpoint {os.path.basename(path)} is unusable ({e}); "
+                      f"renamed to .bad, trying an older one")
+                try:
+                    os.replace(path, path + ".bad")
+                except OSError:
+                    pass
+                continue
+            print("resuming from", os.path.basename(path))
+            sim = Simulation(cfg, state=state)
+            break
+        if sim is None:
+            sys.exit("no readable checkpoint in " + out)
+    else:
+        out = a.out
+        os.makedirs(out, exist_ok=True)
+        cfg = default_config(a)
+        d = P.PRESETS[cfg["preset"]](16, **cfg["preset_args"])   # box size from preset
+        cfg["box_AU"] = float(d["L"]); cfg["Z"] = float(d.get("Z", 0.02))
+        json.dump(cfg, open(os.path.join(out, "config.json"), "w"), indent=1)
+        sim = Simulation(cfg)
+    sim.H.safe_mode = not a.experimental_fast
+    sim.H.fast_radiation = bool(a.fast_radiation)
+    sim.H.robust_dt = bool(a.robust_dt)
+    cf = float(cfg.get("coll_f", 0.0) or 0.0)
+    sim.gas.coll_f[None] = cf
+    sim.gas.nn_pair = cf > 0
+    if cf > 0:
+        print(f"low-conduction collisions (rate cap F={cf:g}, near-neighbour partners)")
+    kr = float(cfg.get("kp_rho", 0.0) or 0.0)
+    if kr > 0:
+        if not cfg.get("hts", True):
+            sys.exit("--kinetic-pressure needs hierarchical time steps (remove --no-hts)")
+        sim.H.kp_on = True; sim.H.kp_rho_on = kr; sim.H.kp_rho_off = kr / 3.0
+        sim.H.kp_relax = float(cfg.get("kp_relax", 3.0))
+        sim.gas.kp_lev[None] = 0               # pressure from the statistics level (>= 8 particles per cell)
+        ks = float(cfg.get("kp_split", 0.0) or 0.0)
+        sim.gas.kp_msplit[None] = ks * float(sim.m0) if ks > 0 else 0.0
+        if ks > 0 and not cfg.get("split", False):
+            print("  note: --kp-split needs particle splitting, which is off for this run")
+        meth = cfg.get("kp_method", "mesh") or "mesh"
+        sim.H.kp_scheme = {"mesh": 0, "mesh-checked": 1, "sph": 2}[meth]
+        sim.H.kp_ngb = int(cfg.get("kp_ngb", 64) or 64)
+        sim._locals_ok = False             # set up the kinetic-pressure fields before the first step
+        print(f"kinetic-pressure mode above {kr:.3g} g/cm^3 (back to free streaming below {kr/3:.3g}), "
+              f"pressure measured {'among ' + str(sim.H.kp_ngb) + ' nearest neighbours (SPH)' if meth == 'sph' else 'on the grids (' + meth + ')'}")
+    if a.robust_dt:
+        print("time steps from the gas's bulk + sound speed (robust against single fast particles)")
+    if a.fast_radiation:
+        print("fast radiation solver (all thick levels in one set of arrays)")
+    if a.experimental_fast:
+        print("experimental speed-ups on (device-side solver scalars, partial statistics)")
+    keys = Keys(); keep_awake(True)
+    stop = {"flag": False}
+    signal.signal(signal.SIGINT, lambda *_: stop.update(flag=True))
+    # Ctrl+Break, and a polite termination request (e.g. a shutdown that asks programs to
+    # close), also save a checkpoint before quitting
+    for name in ("SIGBREAK", "SIGTERM"):
+        if hasattr(signal, name):
+            try:
+                signal.signal(getattr(signal, name), lambda *_: stop.update(flag=True))
+            except (ValueError, OSError):
+                pass
+    ctl = os.path.join(out, "control.txt")
+    t_wall0 = time.time(); t_ck = time.time(); t_print = 0; t_snapwall = time.time()
+    log = open(os.path.join(out, "log.txt"), "a")
+    print("keys: p pause, s snapshot, q save and quit")
+    try:
+        if sim.step == 0:
+            sim.H.deposit(); sim.H.gravity()
+            p, d = sim.snapshot(out, "start"); sim.last_snap_logrho = np.log10(d["rho_max"]); sim.last_snap_t = sim.t
+        while True:
+            try:
+                dt = sim.advance()
+            except FloatingPointError as e:
+                msg = (f"ERROR: {e}.  Stopping WITHOUT writing a checkpoint, so the last good one "
+                       f"is kept.  Resume with --resume {out}, and please report this.")
+                print(msg, flush=True); log.write(msg + "\n"); log.flush()
+                return
+            # ---------------------------------------------- snapshots by density and time
+            m = sim.H.finest
+            if sim.step - getattr(sim, "_last_check", -10) >= 5:      # (a step can be many sub-steps)
+                sim._last_check = sim.step
+                rho_max = sim.H.peak()[0]
+                lr = np.log10(max(rho_max, 1e-30))
+                # snapshot triggers: every 0.05 dex of central density, every snap_dt_ff
+                # free-fall times *of the current centre* (so a quasi-static core still gets
+                # frames), and at least every snap_wall_min minutes of wall-clock time
+                t_ff_c = np.sqrt(3 * np.pi / (32 * G * max(rho_max, 1e-30))) / yr
+                why = None
+                if lr - sim.last_snap_logrho >= cfg["snap_dlogrho"]:
+                    why = "density"
+                elif sim.t - sim.last_snap_t >= cfg["snap_dt_ff"] * min(sim.t_ff0, 50 * t_ff_c):
+                    why = "time"
+                elif time.time() - t_snapwall > 60 * cfg.get("snap_wall_min", 10):
+                    why = "wall-clock"
+                if why:
+                    t_snapwall = time.time()
+                    p, d = sim.snapshot(out, why)
+                    sim.last_snap_logrho = lr; sim.last_snap_t = sim.t
+                    sim.history.append({k: d[k] for k in ("t", "rho_max", "T_c", "Etot", "Erad", "Egrav",
+                                                          "fc_M", "fc_R", "fc_vr", "fc_Mdot")})
+                    lt = getattr(sim, "_logt", None); now = time.time()
+                    rate = ""
+                    if lt is not None and now > lt[1]:
+                        rate = f", {(sim.t - lt[0]) / ((now - lt[1]) / 3600):.3g} yr per hour"
+                    sim._logt = (sim.t, now)
+                    line = (f"t={sim.t:.2f} yr ({sim.t/sim.t_ff0:.4f} t_ff{rate})  step {sim.step}  rho_c={d['rho_max']:.3e}  "
+                            f"T_c={d['T_c']:.1f} K  T_dust={d['Td_c']:.1f}  levels={d['levels']} (radiation on {d['levels']-sim.H.k_thick})  n={d['n']}  Etot={d['Etot']:.4e} erg  "
+                            f"wall {(time.time()-t_wall0)/60:.1f} min")
+                    if d["fc_M"] > 0:
+                        line += (f"\n    first core (rho > {sim.FC_RHO:.0e}): M={d['fc_M']:.3e} M_sun  "
+                                 f"R90={d['fc_R']:.3g} AU  infall/free-fall={d['fc_vr']:.2f}  "
+                                 f"dM/dt={d['fc_Mdot']:.2e} M_sun/yr  T_c/reference="
+                                 f"{d['T_c'] / (8 * (1 + (d['rho_max'] / 1e-13) ** 0.4)):.2f}")
+                    if sim.H.kp_on:
+                        line += (f"\n    kinetic pressure: {getattr(sim, 'n_kp', 0)} particles, energy correction "
+                                 f"last big step {getattr(sim, 'kp_fix', 0.0):+.1e} of their random-motion energy")
+                    print(line, flush=True); log.write(line + "\n"); log.flush()
+                    # resolution check: Jeans length must span >= jeans_cells cells
+                    cs = np.sqrt(k_B * d["T_c"] / (2.33 * m_H))
+                    lamJ = np.sqrt(np.pi * cs ** 2 / (G * d["rho_max"])) / AU
+                    # mass resolution: the Jeans mass should hold >~100 particles
+                    MJ = np.pi ** 2.5 / 6 * cs ** 3 / (G ** 1.5 * np.sqrt(d["rho_max"])) / M_sun
+                    nJ = MJ / sim.central_particle_mass()
+                    if nJ < 100 and not getattr(sim, "_mres_warned", False):
+                        msg = (f"  note: the Jeans mass at the centre ({MJ:.2e} M_sun) now holds only {nJ:.0f} "
+                               f"particles; below ~100 the collapse is no longer resolved in mass "
+                               f"(results beyond here are qualitative; use more --particles"
+                               f"{'' if cfg.get('split') else ' or particle splitting'})")
+                        print(msg); log.write(msg + "\n"); sim._mres_warned = True
+                    if lamJ < cfg["jeans_cells"] * m.dx and len(sim.H.levels) >= cfg.get("max_levels", 12):
+                        msg = (f"Jeans length {lamJ:.3g} AU < {cfg['jeans_cells']} cells ({m.dx:.3g} AU each): "
+                               f"all {len(sim.H.levels)} refinement levels are used. Stopping (raise --max-levels).")
+                        print(msg); log.write(msg + "\n"); sim.snapshot(out, "resolution limit")
+                        print("checkpoint:", sim.checkpoint(out))
+                        break
+            # ---------------------------------------------- controls
+            k = keys.get()
+            cmd = None
+            if os.path.exists(ctl):
+                cmd = open(ctl).read().strip().lower(); os.remove(ctl)
+            if k == "s" or cmd == "snapshot":
+                sim.snapshot(out, "manual")
+            if k == "p" or cmd == "pause":
+                path = sim.checkpoint(out); print(f"paused; checkpoint {path}.  r = resume, q = quit")
+                keep_awake(False)
+                while True:
+                    k2 = keys.get()
+                    c2 = open(ctl).read().strip().lower() if os.path.exists(ctl) else None
+                    if c2: os.remove(ctl)
+                    if k2 == "r" or c2 == "resume":
+                        keep_awake(True); print("resumed"); break
+                    if k2 == "q" or c2 == "stop" or stop["flag"]:
+                        print("stopped"); return
+                    time.sleep(0.2)
+            if k == "q" or cmd == "stop" or stop["flag"]:
+                print("saving checkpoint and quitting:", sim.checkpoint(out)); return
+            if time.time() - t_ck > cfg["ckpt_min"] * 60:
+                sim.checkpoint(out); t_ck = time.time()
+            if time.time() - t_wall0 > cfg["max_hours"] * 3600 or (a.max_steps and sim.step >= a.max_steps):
+                print("time limit reached; checkpoint:", sim.checkpoint(out)); sim.snapshot(out, "end"); return
+    finally:
+        keys.close(); keep_awake(False); log.close()
+        json.dump(cfg, open(os.path.join(out, "config.json"), "w"), indent=1)
+
+
+if __name__ == "__main__":
+    main()

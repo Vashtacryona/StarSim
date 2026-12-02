@@ -1,0 +1,420 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>StarSim playback viewer</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--bg:#07070d;--panel:#10101cee;--line:#2a2a40;--txt:#c8c8d8;--dim:#8a8aa0;--acc:#7fb0ff}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--txt);font:13px/1.35 system-ui,-apple-system,Segoe UI,sans-serif;overflow:hidden}
+#c{position:fixed;inset:0;width:100%;height:100%;display:block}
+.panel{position:fixed;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 12px}
+#side{top:10px;left:10px;width:270px;max-height:calc(100% - 150px);overflow:auto}
+#side h3{margin:10px 0 4px;font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--dim)}
+#side h3:first-child{margin-top:0}
+label{display:flex;align-items:center;gap:6px;margin:3px 0}
+select,input[type=number],button{background:#181828;color:var(--txt);border:1px solid var(--line);border-radius:5px;padding:3px 6px;font:inherit}
+button{cursor:pointer}button:hover{border-color:var(--acc)}
+#hud{top:10px;right:10px;width:300px;font:12px ui-monospace,Consolas,monospace;white-space:pre-wrap}
+#bottom{left:10px;right:10px;bottom:10px;padding:8px 12px}
+#bottom .row{display:flex;align-items:center;gap:10px}
+#tl{flex:1}
+#charts{display:flex;gap:10px;margin-top:6px}
+#charts canvas{background:#0b0b16;border:1px solid var(--line);border-radius:5px;width:33%;height:110px}
+#cbar{position:fixed;right:10px;bottom:190px;width:280px}
+#cbt{font-size:12px;margin-bottom:3px}#cbc{width:100%;height:14px;display:block;border-radius:3px}
+#cbl{position:relative;height:15px;font:11px ui-monospace,monospace;color:var(--dim)}
+#cbl span{position:absolute;top:1px;transform:translateX(-50%);white-space:nowrap}
+#cbl span:first-child{transform:none}#cbl span:last-child{transform:translateX(-100%)}
+#slice{position:fixed;right:10px;top:250px;width:280px;padding:8px}
+#slice canvas{width:100%;image-rendering:pixelated;border-radius:4px;display:block}
+#drop{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:14px;background:#07070df2;z-index:10;text-align:center}
+#drop .box{border:2px dashed #3a3a5a;border-radius:14px;padding:40px 50px;max-width:560px}
+#drop h1{font-size:20px;margin:0 0 8px}
+.dim{color:var(--dim)}
+#status{font-size:12px;color:var(--dim)}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+
+<div id="drop"><div class="box">
+  <h1>StarSim playback viewer</h1>
+  <p class="dim">Choose a run's <b>snapshots</b> folder (or drag the .ssnp files here).</p>
+  <p><label style="justify-content:center"><input type="file" id="dir" webkitdirectory directory multiple></label></p>
+  <p class="dim">Or pick individual files: <input type="file" id="files" multiple accept=".ssnp"></p>
+  <p class="dim" id="dropmsg"></p>
+</div></div>
+
+<div id="side" class="panel">
+  <h3>Colour by</h3>
+  <select id="mode">
+    <option value="rho">density</option>
+    <option value="T">gas temperature</option>
+    <option value="f2">H₂ fraction</option>
+    <option value="fi">ionised fraction</option>
+    <option value="speed">speed</option>
+    <option value="vr">radial velocity</option>
+    <option value="lev">refinement level</option>
+    <option value="lem">luminosity: emitted</option>
+    <option value="lobs">luminosity: seen from this side</option>
+  </select>
+  <label id="decrow" style="display:none" title="how many powers of ten below the brightest particle are shown">decades shown
+    <input type="range" id="dec" min="2" max="16" step="1" value="8" style="flex:1"><span id="decv">8</span></label>
+  <div id="lumnote" class="dim" style="display:none;font-size:11px"></div>
+  <label><input type="checkbox" id="fixed" checked> same colour scale for the whole run</label>
+  <h3>Camera</h3>
+  <label>zoom <input type="range" id="zoom" min="-6" max="1" step="0.01" value="0" style="flex:1"></label>
+  <label><input type="checkbox" id="follow"> zoom follows the collapse</label>
+  <label>frame a level <select id="flev"><option value="-1">off</option></select></label>
+  <label><input type="checkbox" id="boxes" checked> show refinement boxes</label>
+  <label><input type="checkbox" id="smooth" checked> smooth camera motion</label>
+  <label>point size <input type="range" id="psize" min="0.5" max="6" step="0.1" value="1.6" style="flex:1"></label>
+  <label>brightness <input type="range" id="bright" min="0.05" max="1" step="0.01" value="0.35" style="flex:1"></label>
+  <label><input type="checkbox" id="slab"> thin slab only (|z| &lt; 10% of view)</label>
+  <button id="reset">reset view</button>
+  <h3>Mid-plane slice</h3>
+  <select id="smode"><option value="slice_rho">density</option><option value="slice_T">temperature</option><option value="slice_Erad">radiation energy</option><option value="none">hide</option></select>
+  <label><input type="checkbox" id="sfine" checked> finest refinement level</label>
+  <h3>Run</h3>
+  <div id="info" class="dim"></div>
+  <p class="dim" style="margin-top:10px">drag: rotate · wheel: zoom · space: play/pause · ←/→: step</p>
+</div>
+
+<div id="hud" class="panel"></div>
+<div id="cbar" class="panel"><div id="cbt"></div><canvas id="cbc" width="280" height="14"></canvas><div id="cbl"></div></div>
+<div id="slice" class="panel"><div id="slt" class="dim" style="margin-bottom:4px"></div><canvas id="slc" width="64" height="64"></canvas></div>
+
+<div id="bottom" class="panel">
+  <div class="row">
+    <button id="play">▶</button>
+    <input type="range" id="tl" min="0" max="0" value="0">
+    <span id="tlabel" style="min-width:260px;font:12px ui-monospace,monospace"></span>
+    <label>fps <input type="number" id="fps" value="12" min="1" max="60" style="width:52px"></label>
+  </div>
+  <div id="charts"><canvas id="ch1"></canvas><canvas id="ch2"></canvas><canvas id="ch3"></canvas></div>
+  <div id="status"></div>
+</div>
+
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+// ---------------------------------------------------------------- snapshot parsing
+const H2F=(()=>{const t=new Float32Array(65536);for(let h=0;h<65536;h++){const s=h>>15?-1:1,e=(h>>10)&31,f=h&1023;
+  t[h]=e===0?s*f*Math.pow(2,-24):e===31?(f?NaN:s*Infinity):s*(1+f/1024)*Math.pow(2,e-15)}return t})();
+function f16(u16){const o=new Float32Array(u16.length);for(let i=0;i<u16.length;i++)o[i]=H2F[u16[i]];return o}
+async function readHeader(file){
+  const b=await file.slice(0,8).arrayBuffer();const dv=new DataView(b);
+  if(String.fromCharCode(...new Uint8Array(b,0,4))!=='SSNP')throw new Error(file.name+': not a snapshot');
+  const n=dv.getUint32(4,true);const hb=await file.slice(8,8+n).text();
+  const h=JSON.parse(hb);h._start=8+n;return h}
+async function readSnap(s){
+  const buf=await s.file.arrayBuffer();const h=s.h;const out={};
+  for(const a of h.arrays){const off=h._start+a.offset;const cnt=a.shape.reduce((x,y)=>x*y,1);
+    let arr;if(a.dtype==='<f4')arr=new Float32Array(buf.slice(off,off+cnt*4));
+    else if(a.dtype==='<f2')arr=f16(new Uint16Array(buf.slice(off,off+cnt*2)));
+    else if(a.dtype==='<i4')arr=new Int32Array(buf.slice(off,off+cnt*4));
+    else if(a.dtype==='|i1')arr=new Int8Array(buf.slice(off,off+cnt));
+    else throw new Error('dtype '+a.dtype);
+    out[a.name]={data:arr,shape:a.shape}}
+  return out}
+
+// ---------------------------------------------------------------- state
+let snaps=[],cur=-1,data=null,loading=false,cache=new Map();
+let range={};       // per-mode global [lo,hi]
+const MODES={
+  rho:{t:'Density',u:'g/cm³',log:true,get:(d,i)=>d.rho.data[i]},
+  T:{t:'Gas temperature',u:'K',log:true,get:(d,i)=>d.T.data[i]},
+  f2:{t:'Fraction of H in H₂',u:'',log:false,get:(d,i)=>d.f2.data[i],fix:[0,1]},
+  fi:{t:'Ionised fraction of H',u:'',log:true,get:(d,i)=>Math.max(d.fi.data[i],1e-12),fix:[1e-8,1]},
+  speed:{t:'Speed',u:'km/s',log:true,get:(d,i)=>{const v=d.v.data;return Math.hypot(v[3*i],v[3*i+1],v[3*i+2])+1e-6}},
+  lev:{t:'Refinement level (finest box containing the particle)',u:'',log:false,get:(d,i)=>d.lev?d.lev.data[i]:0,
+       fixf:()=>[0,Math.max(1,(snaps[cur]?.h.levels?.length||1)-1)]},
+  lem:{t:'Luminosity emitted by each particle',u:'L☉',log:true,dec:true,cmap:2,prep:d=>lumEm(d),get:(d,i)=>d._Lem[i]},
+  lobs:{t:'Luminosity reaching you from each particle (× e^−τ along the line of sight)',u:'L☉',log:true,dec:true,cmap:2,
+        prep:d=>lumObs(d),get:(d,i)=>d._Lobs[i]},
+  vr:{t:'Radial velocity (blue in, red out)',u:'km/s',log:false,div:true,get:(d,i)=>{const x=d.x.data,v=d.v.data;
+      const r=Math.hypot(x[3*i],x[3*i+1],x[3*i+2])+1e-9;return (x[3*i]*v[3*i]+x[3*i+1]*v[3*i+1]+x[3*i+2]*v[3*i+2])/r}},
+};
+
+// ---------------------------------------------------------------- luminosity
+// Combined grey opacity [cm^2/g], the same fit as the simulation (microphysics.opacity):
+// dust (Bell & Lin ice -> bare grains, evaporating at 1500 K) + molecular floor
+// + harmonic mean of H- and Kramers (+ electron scattering in the Rosseland mean only).
+function opacity(rho,T,Z,planck){
+  const X=0.7,zr=Z/0.02,sw=1/(1+Math.pow(T/170,10));
+  const kd=zr*(2e-4*T*T*sw+0.1*Math.sqrt(T)*(1-sw))/(1+Math.pow(T/1500,20));
+  const km=(planck?5e-2:2e-3)*zr;
+  const kh=2.5e-31*zr*Math.sqrt(rho)*Math.pow(T,9);
+  const kk=4e25*(1+X)*(Z+0.001)*rho*Math.pow(T,-3.5),ke=planck?0:0.2*(1+X);
+  return kd+km+1/(1/Math.max(kh,1e-300)+1/(kk+ke+1e-300))}
+const SIGMA_SB=5.6704e-5,MSUN=1.98847e33,LSUN=3.828e33,AU_CM=1.495978707e13;
+function particleMass(d,i){if(d.m)return d.m.data[i];
+  // older snapshots have no masses: equal masses, total from the preset description
+  if(d._m0===undefined){const mt=/([\d.]+)\s*M_sun/.exec(snaps[cur]?.h.info||'');d._m0=(mt?parseFloat(mt[1]):1)/(d.rho.data.length)}
+  return d._m0}
+// thermal dust emission of each particle: L = 4 kappa_P(rho,T) sigma T^4 m   [L_sun]
+// (gas temperature used for the dust: they are tightly coupled in dense gas)
+function lumEm(d){
+  if(d._Lem)return d._Lem;const n=d.rho.data.length,L=new Float32Array(n),Z=snaps[cur]?.h.Z??0.02;let tot=0;
+  for(let i=0;i<n;i++){const rho=d.rho.data[i],T=d.T.data[i];if(!(rho>0)){L[i]=0;continue}
+    L[i]=4*opacity(rho,T,Z,true)*SIGMA_SB*T*T*T*T*particleMass(d,i)*MSUN/LSUN;tot+=L[i]}
+  d._Lem=L;d._LemTot=tot;return L}
+// what reaches a viewer on this side: each particle's emission dimmed by exp(-tau), where tau is
+// summed over the particles in front of it in the same column of a 256x256 grid across the view
+// (tau of a particle = kappa_P m / column area).  Depends on the view, so it is recomputed when
+// the camera has settled.
+const TAU_G=256;
+function viewSig(){return [cur,(rotX*100|0),(rotY*100|0),Math.round(Math.log10(camS||1)*50),
+  ...(camC||[0,0,0]).map(c=>Math.round(c*camS*100))].join(',')}
+function lumObs(d){
+  const sig=viewSig();if(d._Lobs&&d._tauSig===sig)return d._Lobs;
+  const Lem=lumEm(d),n=Lem.length,x=d.x.data,Rm=R(),c=camC||[0,0,0],Z=snaps[cur]?.h.Z??0.02;
+  const aspect=cv.clientWidth/Math.max(cv.clientHeight,1),hw=Math.max(aspect,1)/(camS||1);
+  const colw=2*hw/TAU_G,A=Math.pow(colw*AU_CM,2);
+  const col=new Int32Array(n),z=new Float32Array(n),dt=new Float32Array(n);let z0=Infinity,z1=-Infinity;
+  for(let i=0;i<n;i++){const px=x[3*i]-c[0],py=x[3*i+1]-c[1],pz=x[3*i+2]-c[2];
+    const rx=Rm[0]*px+Rm[3]*py+Rm[6]*pz,ry=Rm[1]*px+Rm[4]*py+Rm[7]*pz,rz=Rm[2]*px+Rm[5]*py+Rm[8]*pz;
+    const a=Math.floor((rx+hw)/colw),b=Math.floor((ry+hw)/colw);
+    if(a<0||b<0||a>=TAU_G||b>=TAU_G||!(d.rho.data[i]>0)){col[i]=-1;continue}
+    col[i]=a*TAU_G+b;z[i]=rz;if(rz<z0)z0=rz;if(rz>z1)z1=rz;
+    dt[i]=opacity(d.rho.data[i],d.T.data[i],Z,true)*particleMass(d,i)*MSUN/A}
+  // counting sort by depth (near = large z first), then accumulate column by column
+  const NB=4096,bin=new Int32Array(n),cnt=new Int32Array(NB+1),sc=(NB-1)/Math.max(z1-z0,1e-30);
+  for(let i=0;i<n;i++){if(col[i]<0)continue;bin[i]=Math.floor((z1-z[i])*sc);cnt[bin[i]+1]++}
+  for(let k=0;k<NB;k++)cnt[k+1]+=cnt[k];
+  const order=new Int32Array(cnt[NB]),pos=cnt.slice(0,NB);
+  for(let i=0;i<n;i++)if(col[i]>=0)order[pos[bin[i]]++]=i;
+  const colsum=new Float64Array(TAU_G*TAU_G),Lo=new Float32Array(n);let tot=0;
+  for(let k=0;k<NB;k++){const s0=cnt[k],s1=cnt[k+1];
+    for(let j=s0;j<s1;j++){const i=order[j];Lo[i]=Lem[i]*Math.exp(-(colsum[col[i]]+0.5*dt[i]));tot+=Lo[i]}
+    for(let j=s0;j<s1;j++){const i=order[j];colsum[col[i]]+=dt[i]}}
+  d._Lobs=Lo;d._tauSig=sig;d._LobsTot=tot;return Lo}
+let tauTimer=null,tauPending='';
+function lumNote(){
+  const m=$('mode').value,on=MODES[m]&&MODES[m].dec;$('decrow').style.display=on?'flex':'none';$('lumnote').style.display=on?'block':'none';
+  if(!on||!data)return;lumEm(data);
+  const mass=data.m?'':'<br>(older snapshot: equal particle masses assumed)';
+  $('lumnote').innerHTML=m==='lem'?`total emitted ${fmt(data._LemTot)} L☉ — includes light that is absorbed again inside the core${mass}`:
+    `apparent luminosity from this side ${fmt(data._LobsTot??0)} L☉ of ${fmt(data._LemTot)} L☉ emitted; recomputed when the camera stops${mass}`}
+
+// ---------------------------------------------------------------- loading files
+async function addFiles(list){
+  const fs=[...list].filter(f=>f.name.endsWith('.ssnp')).sort((a,b)=>a.name.localeCompare(b.name));
+  if(!fs.length){$('dropmsg').textContent='No .ssnp files found there.';return}
+  $('dropmsg').textContent=`reading ${fs.length} headers…`;
+  snaps=[];for(const f of fs){try{snaps.push({file:f,h:await readHeader(f)})}catch(e){console.warn(e)}}
+  snaps.sort((a,b)=>a.h.t_yr-b.h.t_yr);
+  $('drop').style.display='none';$('tl').max=snaps.length-1;
+  const h0=snaps[0].h;$('info').innerHTML=`${h0.info}<br>box ${fmt(h0.box_AU)} AU, grid ${h0.grid}³<br>${snaps.length} snapshots`;
+  rhoRunMax=[];let mx=0;for(const s_ of snaps){mx=Math.max(mx,s_.h.diag.rho_max||0);rhoRunMax.push(mx)}
+  const nl=Math.max(...snaps.map(s=>(s.h.levels||[]).length));$('flev').innerHTML='<option value="-1">off</option>'+
+    [...Array(nl).keys()].map(k=>`<option value="${k}">level ${k}</option>`).join('');
+  drawCharts();await show(0);resetView()}
+$('dir').onchange=e=>addFiles(e.target.files);$('files').onchange=e=>addFiles(e.target.files);
+document.addEventListener('dragover',e=>e.preventDefault());
+document.addEventListener('drop',e=>{e.preventDefault();addFiles(e.dataTransfer.files)});
+
+async function load(i){
+  if(cache.has(i))return cache.get(i);
+  const d=await readSnap(snaps[i]);cache.set(i,d);
+  if(cache.size>6){const k=[...cache.keys()].find(k=>Math.abs(k-i)>3);if(k!==undefined)cache.delete(k)}
+  return d}
+async function show(i){
+  if(loading)return;loading=true;
+  try{data=await load(i);cur=i;upload();updateHud();drawSlice();cbar();$('tl').value=i;drawCharts();
+    if(i+1<snaps.length)load(i+1)}
+  finally{loading=false}}
+
+// ---------------------------------------------------------------- WebGL
+const cv=$('c');const gl=cv.getContext('webgl2',{antialias:false,premultipliedAlpha:false});
+if(!gl)alert('WebGL2 is required');
+function sh(type,src){const s=gl.createShader(type);gl.shaderSource(s,src);gl.compileShader(s);
+  if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw gl.getShaderInfoLog(s);return s}
+const prog=gl.createProgram();
+gl.attachShader(prog,sh(gl.VERTEX_SHADER,`#version 300 es
+in vec3 p;in float q;uniform mat3 R;uniform float S,aspect,ps,slab;uniform vec3 C;out float vq;out float vz;
+void main(){vec3 r=R*(p-C)*S;vq=q;vz=r.z;gl_Position=vec4(r.x/aspect,r.y,0.,1.);
+ if(slab>0.&&abs(r.z)>0.1)gl_Position=vec4(9.,9.,9.,1.);gl_PointSize=ps;}`));
+gl.attachShader(prog,sh(gl.FRAGMENT_SHADER,`#version 300 es
+precision highp float;in float vq;in float vz;uniform float bright;uniform int div;out vec4 o;
+vec3 heat(float t){t=clamp(t,0.,1.);
+ if(t<.35)return mix(vec3(.03,.01,.06),vec3(.55,.05,.1),t/.35);
+ if(t<.65)return mix(vec3(.55,.05,.1),vec3(.95,.45,.05),(t-.35)/.3);
+ if(t<.85)return mix(vec3(.95,.45,.05),vec3(1.,.85,.3),(t-.65)/.2);
+ return mix(vec3(1.,.85,.3),vec3(1.,1.,.92),(t-.85)/.15);}
+vec3 seq(float t){t=clamp(t,0.,1.);vec3 b=vec3(.25,.45,1.),m=vec3(.7,.3,.9),r=vec3(1.,.12,.08);return t<.5?mix(b,m,t*2.):mix(m,r,t*2.-1.);}
+vec3 dv(float t){t=clamp(t,0.,1.);vec3 b=vec3(.2,.45,1.),w=vec3(.85,.85,.9),r=vec3(1.,.2,.1);return t<.5?mix(w,b,1.-t*2.):mix(w,r,t*2.-1.);}
+void main(){vec2 d=gl_PointCoord-.5;float a=smoothstep(.25,.0,dot(d,d));o=vec4((div==1?dv(vq):div==2?heat(vq):seq(vq))*bright*a,1.);}`));
+gl.linkProgram(prog);
+const buf=gl.createBuffer(),qbuf=gl.createBuffer();let npts=0;
+const U=n=>gl.getUniformLocation(prog,n);
+function upload(){
+  const x=data.x.data;npts=x.length/3;
+  gl.bindBuffer(gl.ARRAY_BUFFER,buf);gl.bufferData(gl.ARRAY_BUFFER,x,gl.DYNAMIC_DRAW);
+  recolor()}
+function modeRange(m){
+  const M=MODES[m];if(M.fixf)return M.fixf();if(M.fix)return M.fix;
+  if($('fixed').checked&&range[m])return range[m];
+  return frameRange(m)}
+function frameRange(m){
+  if(MODES[m].dec){const M=MODES[m];M.prep(data);let mx=0;for(let i=0;i<npts;i++){const v=M.get(data,i);if(v>mx)mx=v}
+    if(!(mx>0))mx=1e-30;const D=Math.pow(10,+$('dec').value);
+    if($('fixed').checked){const r=range[m];const top=r?Math.max(r[1],mx):mx;range[m]=[top/D,top];return range[m]}
+    return [mx/D,mx]}
+  const M=MODES[m],n=npts,vals=new Float32Array(Math.min(n,20000));const st=Math.max(1,Math.floor(n/vals.length));
+  for(let k=0,i=0;k<vals.length&&i<n;k++,i+=st)vals[k]=M.log?Math.log10(Math.max(M.get(data,i),1e-30)):M.get(data,i);
+  const s=[...vals].sort((a,b)=>a-b);let lo=s[Math.floor(s.length*.01)],hi=s[Math.floor(s.length*.995)];
+  if(M.div){const a=Math.max(Math.abs(lo),Math.abs(hi));lo=-a;hi=a}
+  if(M.log){lo=Math.pow(10,lo);hi=Math.pow(10,hi)}
+  if(!(hi>lo))hi=lo*1.0001+1e-30;
+  if($('fixed').checked){const r=range[m];range[m]=r?[Math.min(r[0],lo),Math.max(r[1],hi)]:[lo,hi]}
+  return $('fixed').checked?range[m]:[lo,hi]}
+function recolor(){
+  const m=$('mode').value,M=MODES[m];if(M.prep)M.prep(data);lumNote();const [lo,hi]=M.fixf?M.fixf():M.fix||frameRange(m);const q=new Float32Array(npts);
+  const L0=M.log?Math.log10(lo):lo,L1=M.log?Math.log10(hi):hi;
+  for(let i=0;i<npts;i++){const v=M.get(data,i);q[i]=((M.log?Math.log10(Math.max(v,1e-30)):v)-L0)/(L1-L0)}
+  gl.bindBuffer(gl.ARRAY_BUFFER,qbuf);gl.bufferData(gl.ARRAY_BUFFER,q,gl.DYNAMIC_DRAW);cbar();lumNote()}
+// camera
+let rotX=-0.5,rotY=0.3,zoomL=0,C=[0,0,0];
+function R(){const cx=Math.cos(rotX),sx=Math.sin(rotX),cy=Math.cos(rotY),sy=Math.sin(rotY);
+  return [cy,sx*sy,-cx*sy, 0,cx,sx, sy,-sx*cy,cx*cy]}
+function levelInfo(){const lv=snaps[cur]?.h.levels;const k=+$('flev').value;if(!lv||k<0)return null;return lv[Math.min(k,lv.length-1)]}
+function viewScale(){let L=snaps.length?snaps[0].h.box_AU:1;const li=levelInfo();if(li)L=li.L*1.8;let z=parseFloat($('zoom').value);
+  if($('follow').checked&&snaps.length&&cur>=0){
+    // follow the collapse: highest central density reached so far (never jumps back), size ~ rho^-1/2
+    const r0=snaps[0].h.diag.rho_max,r1=rhoRunMax[cur]||r0;
+    z+=-Math.log10(Math.max(r1/r0,1))/2}
+  return 2/L*Math.pow(10,-z)}
+// camera target centre: a framed level, or (when following) the finest box, which tracks the core
+function targetCentre(){const li=levelInfo();if(li)return li.center;
+  if($('follow').checked&&snaps[cur]?.h.levels){const lv=snaps[cur].h.levels;return lv[lv.length-1].center}
+  return [0,0,0]}
+// eased camera: scale and centre glide towards their targets instead of jumping between snapshots
+let camS=null,camC=null;
+function easeCamera(){const tS=viewScale(),tC=targetCentre();
+  if(camS===null||!$('smooth').checked){camS=tS;camC=tC.slice();return}
+  camS*=Math.pow(tS/camS,0.12);for(let k=0;k<3;k++)camC[k]+=(tC[k]-camC[k])*0.12}
+let rhoRunMax=[];
+function resetView(){rotX=-0.5;rotY=0.3;$('zoom').value=0;draw()}
+function draw(){
+  const w=cv.clientWidth*devicePixelRatio,h=cv.clientHeight*devicePixelRatio;if(cv.width!==w||cv.height!==h){cv.width=w;cv.height=h}
+  gl.viewport(0,0,w,h);gl.clearColor(0.027,0.027,0.05,1);gl.clear(gl.COLOR_BUFFER_BIT);if(!npts)return;
+  gl.useProgram(prog);gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE);
+  easeCamera();C=camC;
+  if($('mode').value==='lobs'&&data){const sig=viewSig();
+    if(sig!==data._tauSig&&sig!==tauPending){tauPending=sig;clearTimeout(tauTimer);
+      tauTimer=setTimeout(()=>{tauPending='';recolor()},200)}}
+  gl.uniformMatrix3fv(U('R'),false,R());gl.uniform1f(U('S'),camS);gl.uniform1f(U('aspect'),w/h);
+  gl.uniform1f(U('ps'),parseFloat($('psize').value)*devicePixelRatio);gl.uniform3fv(U('C'),C);
+  gl.uniform1f(U('bright'),parseFloat($('bright').value));{const M=MODES[$('mode').value];gl.uniform1i(U('div'),M.div?1:M.cmap===2?2:0);}
+  gl.uniform1f(U('slab'),$('slab').checked?1:0);
+  const lp=gl.getAttribLocation(prog,'p'),lq=gl.getAttribLocation(prog,'q');
+  gl.bindBuffer(gl.ARRAY_BUFFER,buf);gl.enableVertexAttribArray(lp);gl.vertexAttribPointer(lp,3,gl.FLOAT,false,0,0);
+  gl.bindBuffer(gl.ARRAY_BUFFER,qbuf);gl.enableVertexAttribArray(lq);gl.vertexAttribPointer(lq,1,gl.FLOAT,false,0,0);
+  gl.drawArrays(gl.POINTS,0,npts);
+  if($('boxes').checked)drawBoxes(w,h)}
+// refinement-box outlines
+const lprog=gl.createProgram();
+gl.attachShader(lprog,sh(gl.VERTEX_SHADER,`#version 300 es
+in vec3 p;uniform mat3 R;uniform float S,aspect;uniform vec3 C;void main(){vec3 r=R*(p-C)*S;gl_Position=vec4(r.x/aspect,r.y,0.,1.);}`));
+gl.attachShader(lprog,sh(gl.FRAGMENT_SHADER,`#version 300 es
+precision highp float;out vec4 o;void main(){o=vec4(.35,.4,.55,1.);}`));gl.linkProgram(lprog);
+const lbuf=gl.createBuffer();
+function drawBoxes(w,h){const lv=snaps[cur]?.h.levels;if(!lv)return;const v=[];
+  for(const l of lv){const c=l.center,a=l.L/2;const P=[];for(let i=0;i<8;i++)P.push([c[0]+(i&1?a:-a),c[1]+(i&2?a:-a),c[2]+(i&4?a:-a)]);
+    for(const [i,j] of [[0,1],[2,3],[4,5],[6,7],[0,2],[1,3],[4,6],[5,7],[0,4],[1,5],[2,6],[3,7]])v.push(...P[i],...P[j])}
+  gl.useProgram(lprog);gl.disable(gl.BLEND);gl.uniformMatrix3fv(gl.getUniformLocation(lprog,'R'),false,R());
+  gl.uniform1f(gl.getUniformLocation(lprog,'S'),camS);gl.uniform1f(gl.getUniformLocation(lprog,'aspect'),w/h);
+  gl.uniform3fv(gl.getUniformLocation(lprog,'C'),C);
+  gl.bindBuffer(gl.ARRAY_BUFFER,lbuf);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(v),gl.DYNAMIC_DRAW);
+  const lp=gl.getAttribLocation(lprog,'p');gl.enableVertexAttribArray(lp);gl.vertexAttribPointer(lp,3,gl.FLOAT,false,0,0);
+  gl.drawArrays(gl.LINES,0,v.length/3)}
+let drag=null;cv.onpointerdown=e=>{drag=[e.clientX,e.clientY];cv.setPointerCapture(e.pointerId)};
+cv.onpointermove=e=>{if(!drag)return;rotY+=(e.clientX-drag[0])*0.008;rotX+=(e.clientY-drag[1])*0.008;drag=[e.clientX,e.clientY];draw()};
+cv.onpointerup=()=>drag=null;
+cv.onwheel=e=>{e.preventDefault();const z=$('zoom');z.value=Math.max(-6,Math.min(1,parseFloat(z.value)+e.deltaY*0.0015));draw()};
+['zoom','psize','bright','slab','follow','boxes','flev'].forEach(id=>$(id).oninput=draw);
+$('mode').onchange=()=>{recolor();draw()};
+$('dec').oninput=()=>{$('decv').textContent=$('dec').value;const m=$('mode').value;if(range[m]&&MODES[m].dec)range[m]=[range[m][1]/Math.pow(10,+$('dec').value),range[m][1]];recolor();draw()};$('fixed').onchange=()=>{range={};recolor();draw()};$('reset').onclick=resetView;
+$('smode').onchange=drawSlice;$('sfine').onchange=drawSlice;
+
+// ---------------------------------------------------------------- colour bar
+const fmt=v=>{const a=Math.abs(v);if(a===0)return '0';if(a>=1e4||a<1e-2)return v.toExponential(1).replace('e+','e');
+  const t=v.toPrecision(2);return t.includes('.')?t.replace(/\.?0+$/,''):t};
+const mix=(a,b,t)=>a.map((v,i)=>v+(b[i]-v)*t);
+const seqC=t=>t<.5?mix([.25,.45,1],[.7,.3,.9],2*t):mix([.7,.3,.9],[1,.12,.08],2*t-1);
+const heatC=t=>t<.35?mix([.03,.01,.06],[.55,.05,.1],t/.35):t<.65?mix([.55,.05,.1],[.95,.45,.05],(t-.35)/.3):
+  t<.85?mix([.95,.45,.05],[1,.85,.3],(t-.65)/.2):mix([1,.85,.3],[1,1,.92],(t-.85)/.15);
+const divC=t=>t<.5?mix([.85,.85,.9],[.2,.45,1],1-2*t):mix([.85,.85,.9],[1,.2,.1],2*t-1);
+function cbar(){
+  if(!data)return;const m=$('mode').value,M=MODES[m];const [lo,hi]=M.fixf?M.fixf():M.fix||(range[m]&&$('fixed').checked&&!M.dec?range[m]:frameRange(m));
+  $('cbt').textContent=M.t+(M.u?` [${M.u}]`:'')+(M.log?' – log scale':'');
+  const g=$('cbc').getContext('2d');for(let x=0;x<280;x++){const c=(M.div?divC:M.cmap===2?heatC:seqC)(x/279);g.fillStyle=`rgb(${c.map(v=>v*255|0)})`;g.fillRect(x,0,1,14)}
+  const us=[0,.5,1];$('cbl').innerHTML=us.map(u=>{const v=M.log?Math.pow(10,Math.log10(lo)+u*(Math.log10(hi)-Math.log10(lo))):lo+u*(hi-lo);
+    return `<span style="left:${u*100}%">${fmt(v)}</span>`}).join('')}
+
+// ---------------------------------------------------------------- slice
+function drawSlice(){
+  const k0=$('smode').value;const k=($('sfine').checked&&data&&data['f'+k0])?'f'+k0:k0;$('slice').style.display=k==='none'||!data||!data[k]?'none':'block';if(k==='none'||!data||!data[k])return;
+  const a=data[k],n=a.shape[0];const c=$('slc');c.width=n;c.height=n;const g=c.getContext('2d');const im=g.createImageData(n,n);
+  let lo=Infinity,hi=-Infinity;for(const v of a.data){if(v>0){const l=Math.log10(v);if(l<lo)lo=l;if(l>hi)hi=l}}
+  for(let i=0;i<n;i++)for(let j=0;j<n;j++){const v=a.data[i*n+j];const t=v>0?(Math.log10(v)-lo)/(hi-lo+1e-9):0;const col=seqC(t);
+    const o=((n-1-j)*n+i)*4;const b=v>0?1:0.1;im.data[o]=col[0]*255*b;im.data[o+1]=col[1]*255*b;im.data[o+2]=col[2]*255*b;im.data[o+3]=255}
+  g.putImageData(im,0,0);
+  const names={slice_rho:'density g/cm³',slice_T:'temperature K',slice_Erad:'radiation energy erg/cm³'};
+  const lv=snaps[cur].h.levels;const box=k.startsWith('f')&&lv?lv[lv.length-1].L:snaps[cur].h.box_AU;
+  $('slt').textContent=`mid-plane ${names[k0]} (box ${fmt(box)} AU): ${fmt(Math.pow(10,lo))} – ${fmt(Math.pow(10,hi))} (log)`}
+
+// ---------------------------------------------------------------- HUD and charts
+function updateHud(){
+  const h=snaps[cur].h,d=h.diag;
+  $('hud').textContent=
+`time       ${fmt(h.t_yr)} yr  (${(h.t_yr/h.t_ff0_yr).toFixed(3)} t_ff)
+step       ${h.step}   ${h.reason||''}
+levels     ${d.levels||1}  finest cell ${fmt(d.dx_min_AU||h.box_AU/h.grid)} AU
+particles  ${d.n}
+central ρ  ${fmt(d.rho_max)} g/cm³
+central T  ${fmt(d.T_c)} K   dust ${fmt(d.Td_c)} K
+energy     total ${fmt(d.Etot)} erg
+  kinetic+thermal ${fmt(d.Ekin)}
+  gravity  ${fmt(d.Egrav)}
+  chemical ${fmt(d.Echem)}
+  radiated ${fmt(d.rad_out+d.line_out)} (lines ${fmt(d.line_out)})
+  cosmic-ray heating in ${fmt(d.CR_in)}`;
+  $('tlabel').textContent=`${cur+1}/${snaps.length}  t = ${fmt(h.t_yr)} yr`}
+function chart(id,xs,ys,title,xl,yl,logx,logy,mark){
+  const c=$(id);const w=c.clientWidth*devicePixelRatio,h=c.clientHeight*devicePixelRatio;c.width=w;c.height=h;const g=c.getContext('2d');
+  g.fillStyle='#8a8aa0';g.font=`${11*devicePixelRatio}px system-ui`;g.fillText(title,6*devicePixelRatio,13*devicePixelRatio);
+  const tx=v=>logx?Math.log10(Math.max(v,1e-300)):v,ty=v=>logy?Math.log10(Math.max(v,1e-300)):v;
+  const X=xs.map(tx),Y=ys.map(ty);const x0=Math.min(...X),x1=Math.max(...X),y0=Math.min(...Y),y1=Math.max(...Y);
+  const px=v=>30*devicePixelRatio+(v-x0)/(x1-x0||1)*(w-40*devicePixelRatio),py=v=>h-16*devicePixelRatio-(v-y0)/(y1-y0||1)*(h-34*devicePixelRatio);
+  g.strokeStyle='#7fb0ff';g.lineWidth=1.5*devicePixelRatio;g.beginPath();X.forEach((x,i)=>i?g.lineTo(px(x),py(Y[i])):g.moveTo(px(x),py(Y[i])));g.stroke();
+  if(mark>=0&&mark<X.length){g.fillStyle='#ff6050';g.beginPath();g.arc(px(X[mark]),py(Y[mark]),3.5*devicePixelRatio,0,7);g.fill()}
+  g.fillStyle='#6a6a80';g.font=`${10*devicePixelRatio}px ui-monospace,monospace`;
+  g.fillText(fmt(logy?10**y1:y1),2,24*devicePixelRatio);g.fillText(fmt(logy?10**y0:y0),2,h-18*devicePixelRatio);
+  g.fillText(xl+' '+fmt(logx?10**x0:x0)+' … '+fmt(logx?10**x1:x1),30*devicePixelRatio,h-3*devicePixelRatio)}
+function drawCharts(){
+  if(!snaps.length)return;const t=snaps.map(s=>s.h.t_yr),r=snaps.map(s=>s.h.diag.rho_max),T=snaps.map(s=>s.h.diag.T_c),
+  E=snaps.map(s=>s.h.diag.Etot);
+  chart('ch1',t,r,'central density vs time','t [yr]','',false,true,cur);
+  chart('ch2',r,T,'central temperature vs density','ρ [g/cm³]','',true,true,cur);
+  chart('ch3',t,E.map(e=>(e-E[0])/Math.abs(snaps[0].h.diag.Egrav||1)),'energy drift / |E_grav,0|','t [yr]','',false,false,cur)}
+
+// ---------------------------------------------------------------- playback
+let playing=false,lastT=0;
+$('play').onclick=()=>{playing=!playing;$('play').textContent=playing?'⏸':'▶'};
+$('tl').oninput=e=>show(+e.target.value).then(draw);
+document.onkeydown=e=>{if(e.target.tagName==='INPUT'&&e.target.type!=='range')return;
+  if(e.code==='Space'){e.preventDefault();$('play').click()}
+  if(e.code==='ArrowRight')show(Math.min(cur+1,snaps.length-1)).then(draw);
+  if(e.code==='ArrowLeft')show(Math.max(cur-1,0)).then(draw)};
+function loop(ts){requestAnimationFrame(loop);
+  if(playing&&snaps.length&&!loading&&ts-lastT>1000/Math.max(1,+$('fps').value)){lastT=ts;
+    if(cur>=snaps.length-1){playing=false;$('play').textContent='▶'}else show(cur+1)}
+  draw()}
+requestAnimationFrame(loop);addEventListener('resize',()=>{drawCharts();draw()});
+</script>
+</body>
+</html>
