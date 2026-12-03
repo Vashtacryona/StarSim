@@ -522,7 +522,12 @@ class Hierarchy:
             from . import grid as _g
             ps = getattr(self, "_packed", None)
             if ps is None or ps.L < len(levs):
-                ps = self._packed = PackedSolver(self.N, max(self.max_levels, len(levs)), _g.RAD_FP)
+                # arrays for the thick levels plus two more; rebuilt (old ones freed) when
+                # more levels become thick.  (Sized for all max_levels until 3 Dec: ~290 MB
+                # at 20 levels, after which the next refinement level failed to allocate.)
+                if ps is not None:
+                    ps.release()
+                ps = self._packed = PackedSolver(self.N, len(levs) + 2, _g.RAD_FP)
             return ps.solve(self, levs, dts, maxit=maxit, check=check)
         if not hasattr(self, "_S"):
             self._S = ti.field(ti.f64, 8)

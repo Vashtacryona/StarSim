@@ -89,6 +89,8 @@ Run from the project root; all take `STARSIM_ARCH=cuda` to use the GPU (default 
   env PARTS (C, D), T, NT.
 * t_nlist.py - --sph-nlist check: same state, cell search twice vs list; PASS if the
   list differs from the cell search no more than the cell search from itself.
+* t_mem.py NADD - GPU memory per new level from a checkpoint (env NADV big steps first,
+  MEMFRAC); t_radpack.py - packed radiation sizing/rebuild: same results, memory freed.
 * t_core.py, t_speed.py, t_grid.py take env SPH_NLIST=1; t_core.py also SPH_RELAX,
   RADEVERY, CFLX, EXACTROUND, FRESHGRAV, ONERUNG=1 (every particle on the finest rung).
 * PowerShell `*>` writes UTF-16 files: read them with `iconv -f UTF-16` in bash.
@@ -164,7 +166,14 @@ Run from the project root; all take `STARSIM_ARCH=cuda` to use the GPU (default 
   expected (~1e39 erg per 2 yr, unexplained; NEXT_STEPS "Overnight 3 Dec") - not
   recommended until that is understood.  The rest is gravity, ~-1% of the gravity
   work per step: not stale potentials, not rungs (t_core ONERUNG=1), not the level
-  split (--grav-split particle, opt-in).  Run resumed 3 Dec 00:30 without the flag.
+  split (--grav-split particle, opt-in), not the time step (CFLX=0.5): the mesh force is
+  ~0.6-0.9% off the gradient of the booked Egrav (t_gravb C at ckpt 33146).
+* GPU memory: the run crashed twice (3 Dec 01:15, 01:40) adding the 13th level -
+  allocations above ~2.7 GB fail intermittently on this card.  The packed radiation
+  solver is now sized to the thick levels (~190 MB less).  More savings listed in
+  NEXT_STEPS "GPU memory".  Never edit starsim/ while a run is going (a rebuild of the
+  radiation arrays recompiles every kernel from the source on disk).
+* Run restarted 3 Dec 03:22 from ckpt 33146 (no --exact-rounding).
   T_c/reference in the log is the wrong yardstick (proposed replacement in NEXT_STEPS).
   Speed: ~9 simulated yr per wall hour at the end; 86% of it was the SPH neighbour
   search (NEXT_STEPS.md "Speed profile").  `--sph-nlist on` (opt-in, 2 Dec) does the
@@ -177,6 +186,10 @@ Run from the project root; all take `STARSIM_ARCH=cuda` to use the GPU (default 
   an earlier note calling it buggy was wrong - the default solver is itself only
   reproducible to ~0.4% at its tolerance 1e-3 (CHANGELOG 2 Dec evening).
   GPU memory with the list: ~2.4 of 3 GB.
+* Rotation (owner asked to keep this for later): be_500k_sph2 has none; real first
+  cores rotate.  Problems and tests are listed in NEXT_STEPS "Rotation: to come back
+  to" (SPH viscosity needs a Balsara switch; DSMC envelope viscosity; switch-on shear
+  heating; mesh-gravity torques).
 * Then: (a) measure whether running the internal-energy exchange at every leaf step
   matters (review item 3, CHANGELOG); (b) GPU-run t_jets/t_eq variants; (c) second
   collapse.  Later: magnetic fields - plan agreed in outline (SPMHD on the SPH particles,

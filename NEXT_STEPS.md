@@ -677,3 +677,74 @@ t_estage_31371_rad1e-6.txt, t_core_31371_onerung.txt (PowerShell wrote them as U
   it is this); (b) force not the gradient of the booked potential inside boxes (frozen
   paths: +0.9% interior, sign opposite) - repeat t_gravb part C from a later checkpoint.
 
+## Rotation: to come back to (noted 3 Dec)
+
+* Real first cores rotate.  Observed cores have beta = E_rot/|E_grav| ~ 1e-4 - 0.07
+  (typically ~0.02, Goodman et al. 1993); beta ~ 1/R in a contraction, so the first core
+  (few AU, built from gas at 1e3-1e4 AU) is flattened for beta0 >~ 1e-3 and becomes a
+  long-lived disk-like object for beta0 ~ 0.01 (spiral arms or a bar - unstable at
+  T/|W| >~ 0.27, slowly above 0.14 - and possibly fragmentation; Saigo & Tomisaka
+  2006, Bate 1998/2011, Machida et al.).  Magnetic braking removes much of it (MHD plan).
+* be_500k_sph2 has NO rotation (bonnor_ebert preset, beta = 0, mach = 0): a clean test
+  case, not a realistic core.  The code can set it up: bonnor_ebert(beta=...) and the
+  rotating_m2 preset (beta 0.16 + m=2, the Boss-Bodenheimer test).
+* Kinetic-pressure SPH and rotation - fine: pressure is isotropic, which is right
+  (mean free path ~ cm at 2e-9 g/cm^3); pair pressure forces are central, so pressure
+  conserves angular momentum exactly; rotation is carried by the bulk velocity v.
+* Problems to expect with rotation:
+  1. SPH pair viscosity (Monaghan alpha 1, beta 2, approaching pairs) has no shear
+     switch: in a shearing flow it acts all the time, transports angular momentum out
+     and heats (~ alpha_SS ~ 0.1 alpha h/H).  Fix: Balsara switch
+     f = |div v| / (|div v| + |curl v| + eps c_s/h) on alpha and beta; gkp (velocity
+     gradient tensor) already gives div and curl.  Opt-in flag, test first.
+  2. DSMC envelope: collision partners up to a cell apart exchange momentum, a
+     numerical viscosity ~ d^2/dt (same origin as the artificial conduction): it
+     would transport angular momentum in the infalling envelope.
+  3. Switch-on splits velocity into the cell's mean flow + thermal: shear across a cell
+     goes into heat, ~ (Omega dx)^2 / 2 per unit mass.
+  4. Nested-mesh gravity is not exactly angular-momentum conserving (force jumps 1-9%
+     at box faces, NEXT_STEPS "Gravity at level boundaries").
+* Tests before a rotating run (each can fail): Gresho vortex / Keplerian ring with
+  SPH only, angular-momentum spreading with and without the Balsara switch; then a
+  rotating collapse (rotating_m2, or bonnor_ebert beta 0.01-0.02): total L_z drift,
+  specific angular momentum inside the first core, and comparison with the
+  Boss-Bodenheimer / Bate-Burkert results (binary / bar).
+
+## Queued for the next pause of the run (owner, 3 Dec) - items 1-2 DONE 3 Dec morning (CHANGELOG)
+
+1. Gravity error, integrator or force?  t_core ledger with CFLX=0.5 from a recent
+   checkpoint (~1 h GPU): if the error falls ~4x it is the leapfrog's own error.
+2. If not: t_gravb part C (frozen paths) from a recent checkpoint - force vs gradient of
+   the booked potential inside boxes.
+3. DSMC guard: preferred - drop the guard, keep iso()/rescales in f64 under
+   --exact-rounding, short A/B; or debug it (per-pair d histogram, chemistry on/off,
+   each particle once in pa/pb).
+Not worth chasing: radiation (-1.1e36 erg/yr), escapes (bookkeeping), DSMC remainder.
+
+## GPU memory and the gravity force mismatch (3 Dec morning)
+
+* Memory at ckpt 33146 (12 levels, 1.5M particle slots): 1640 MB after loading,
+  2390 MB after the SPH set-up (neighbour lists), +290 MB packed radiation (old) or
+  +64 MB (new, 4 thick + 2), ~74-106 MB per new level.  Above ~2.7 GB allocations fail
+  intermittently after the run has stepped (Windows driver); keep the run below that.
+* Further savings, none done yet (each needs a test):
+  1. Mesh kinetic-pressure fields (pmc, ppc, pqc, akc, ekc, pcn, kok: ~16 MB per level)
+     are unused with --kp-method sph: allocate them only for the mesh schemes.  ~200 MB
+     at 13 levels, ~320 MB at 20.
+  2. Collision-cell arrays are sized for max_levels x M^3 (M = 113): 347 MB for 20
+     levels; size them to the current levels and grow (like the packed solver).
+  3. Radiation fields (14 per level, ~15 MB) on levels that never take part (thin).
+  4. A failed add_level should write a checkpoint and stop with a message (or skip the
+     refinement) instead of a traceback.
+  The second collapse needs ~9-10 more levels (~0.7 GB): this card needs 1-2 at least.
+  The NVIDIA control panel setting "CUDA - Sysmem Fallback Policy" (driver default /
+  prefer sysmem fallback) may also matter; not checked.
+* Gravity force vs booked potential (t_gravb C, ckpt 33146): -0.9% of dEgrav, -0.6% from
+  particles on one level.  Next: (a) direct-sum Egrav of a subsample vs the mesh Egrav,
+  and the mesh force vs the direct-sum force along the frozen paths: which one is off;
+  (b) candidate fixes: force as the exact gradient of the CIC-interpolated potential
+  (energy-conserving PM, Hockney & Eastwood: no momentum conservation exactly), or a
+  4-point gradient + TSC (smaller error, same structure), or book Egrav as the work
+  integral.  Worth doing before the second collapse (1% of ~1e45 erg is ~1-2% of the
+  H2 dissociation budget there), not urgent in the first core.
+

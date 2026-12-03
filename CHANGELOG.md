@@ -4,6 +4,50 @@ What changed, why, and how it was checked.  Newest first.  Status: **default** (
 every run), **opt-in** (needs a flag), **test only**.  Details and numbers are in
 NEXT_STEPS.md under the same dates; the owner's requirements are in PRINCIPLES.md.
 
+## 3 Dec 2026 (early morning) - run crash (GPU memory); packed radiation sized to the thick levels; gravity error located
+
+* **Run crash, 01:15 and 01:40**: CUDA_ERROR_OUT_OF_MEMORY in add_level (Mesh fields of
+  the 13th level, ~73 MB) after resuming at ckpt 31371 / 33146 with --fast-radiation.
+  New tools/t_mem.py (test only): load a checkpoint, optionally NADV big steps, then add
+  levels one at a time; prints the process's GPU memory (Windows counters), the fields
+  waiting to be allocated, and what still allocates after a failure.  Findings: no leak
+  (memory flat over a big step), nothing waiting to be allocated (0 pending fields), the
+  pool fraction (0.7 vs 0.9) makes no difference.  A fresh process on this GPU can
+  allocate up to ~6.4 GB (3 GB card + Windows shared memory), but after big steps with
+  --fast-radiation an allocation above ~2.7 GB failed in 2 of 3 tries and succeeded in
+  the third (to 17 levels, 2.95 GB): the top ~300 MB of the card is unreliable under the
+  Windows driver.  The cause inside the driver is not known.
+* **Fix (applies to --fast-radiation only)**: the packed radiation solver allocated its
+  arrays for all max_levels (20 levels, ~290 MB) though only the thick levels (4 now)
+  are solved.  Now (radpack.PackedSolver in its own SNode tree, release();
+  Hierarchy._composite_solve) it holds the thick levels + 2 and, when more levels become
+  thick, frees its arrays and builds larger ones.  Note: freeing a Taichi SNode tree makes
+  Taichi recompile every kernel (from the offline cache, i.e. the source on disk is read
+  again): **never edit starsim/ while a run is going**.  Check (new tools/t_radpack.py,
+  ckpt 33146, solver tolerance 1e-6): the same radiation step with the old sizing twice,
+  the new sizing, after a forced rebuild and after rebuilding to the old size agree to
+  <= 6e-7 (the solver's converged floor; at tolerance 1e-3 its own scatter is 1e-4 -
+  6e-4, so the test runs at 1e-6); GPU memory 1930 -> 1738 MB, flat over five forced
+  rebuilds.  Crash reproduction (t_mem NADV=2): levels 13-14 then failed at 2.70 GB
+  once, levels 13-17 fine in the next try.  So this buys ~190 MB of distance from the
+  unreliable zone (~2-3 levels), not a cure.  Status: default behaviour of
+  --fast-radiation (results unchanged).
+* **Gravity error located** (part of the drift ledger, 2-3 Dec):
+  - Not the time step: t_core.py CFLX=0.5 from ckpt 31371 (10 big steps, 4.8 yr,
+    exact rounding on): gravity error -5.1e37 erg/yr vs -4.3e37 at the run's step over
+    the same 4.8 yr.  A leapfrog error would have fallen ~4x.
+  - It is the force field: t_gravb part C from ckpt 33146 (frozen straight paths,
+    0.4 yr): dEgrav + W = -1.68e38 erg/yr, -0.9% of dEgrav, independent of the path
+    step count (10/20/40), matching the dynamic gravity error at this stage (~-1e38
+    erg/yr, ~-1% of the work).  -1.13e38 of it (-0.6%) from particles that stay on one
+    level, -5.6e37 from the 43 that cross a box face.  (At ckpt 31371 the same test gave
+    -1.0e37/yr; the mismatch has grown with the core.)  So the mesh force is ~0.6-0.9%
+    "weaker" than the gradient of the Egrav the code books: a CIC deposit + gradient
+    of the CIC-interpolated finite-difference force is not an energy-consistent pair.
+    Which of the two (force or booked Egrav) is closer to the truth is not yet tested
+    (direct-sum Egrav).  Options in NEXT_STEPS.
+* Run restarted 03:22 from ckpt 33146 with the recommended command.
+
 ## 3 Dec 2026 (night) - A/B of --exact-rounding; DSMC pair guard (unresolved); rung test
 
 * **A/B on the GPU** (tools/t_core.py, ckpt 31371, run settings, 10 big steps each,

@@ -22,19 +22,37 @@ import taichi as ti
 @ti.data_oriented
 class PackedSolver:
     def __init__(self, N, L, fp):
+        """arrays for L levels, in their own SNode tree so that release() can free them
+        (Hierarchy sizes L to the thick levels plus a little room and rebuilds when
+        more levels become thick; until 3 Dec it allocated all max_levels, ~290 MB
+        for 20 levels at N = 64, and the next refinement level then failed to allocate)"""
         self.N, self.L = N, L
         sh = (L, N, N, N)
-        f = lambda: ti.field(fp, sh)
+        fb = ti.FieldsBuilder()
+
+        def f(dt=fp, n=0, shape=sh):                 # one dense block per field (layout as before)
+            a = ti.field(dt) if n == 0 else ti.Vector.field(n, dt)
+            fb.dense(ti.ijkl if len(shape) == 4 else ti.i, shape).place(a)
+            return a
         self.x, self.r, self.z, self.p, self.Ap = f(), f(), f(), f(), f()
         self.rhs, self.a, self.diag = f(), f(), f()
-        self.k = ti.Vector.field(6, fp, sh)          # face coefficients (-x,+x,-y,+y,-z,+z)
-        self.mask = ti.field(ti.i8, sh)              # 1: unknown (uncovered cell of a thick level)
+        self.k = f(fp, 6)                            # face coefficients (-x,+x,-y,+y,-z,+z)
+        self.mask = f(ti.i8)                         # 1: unknown (uncovered cell of a thick level)
         nif = L * 6 * N * N
-        self.if_c = ti.Vector.field(4, ti.i32, nif)  # (level, i, j, k) of the fine edge cell
-        self.if_p = ti.Vector.field(4, ti.i32, nif)  # (level, i, j, k) of the coarse cell beside it
-        self.if_k = ti.field(fp, nif)
-        self.nif = ti.field(ti.i32, ())
-        self.S = ti.field(ti.f64, 8)                 # 0 rz, 1 pAp, 2 rz_new, 3 max rel. residual
+        self.if_c = f(ti.i32, 4, (nif,))             # (level, i, j, k) of the fine edge cell
+        self.if_p = f(ti.i32, 4, (nif,))             # (level, i, j, k) of the coarse cell beside it
+        self.if_k = f(fp, 0, (nif,))
+        self.nif = ti.field(ti.i32)
+        fb.place(self.nif)
+        self.S = f(ti.f64, 0, (8,))                  # 0 rz, 1 pAp, 2 rz_new, 3 max rel. residual
+        self._tree = fb.finalize()
+
+    def release(self):
+        """free the arrays (the instance is unusable afterwards).  Taichi recompiles
+        every kernel after a tree is destroyed (from the offline cache, i.e. the source
+        on disk is read again: do not edit starsim/ while a run is going)"""
+        if self._tree is not None:
+            self._tree.destroy(); self._tree = None
 
     # ---------------------------------------------------------------- packing
     @ti.kernel
