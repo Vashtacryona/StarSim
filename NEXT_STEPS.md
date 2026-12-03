@@ -476,3 +476,204 @@ step of 1.4-1.5 yr: 8.5 yr per wall hour.
     the 1078 particles that now fall back), --fast-radiation, --rad-every, cfl 0.25:
     each separate, opt-in, tested.  Floor without the SPH: radiation ~400 + rest ~300
     ms per substep, so ~6.5x is the limit from the SPH alone.
+
+## Gravity at level boundaries (2 Dec night, tools/t_gravb.py, ckpt 31371)
+
+State: rho_c 1.89e-9, T_c 899 K, 12 levels (finest dx 0.226 AU), 548,549 particles,
+Egrav -4.474e42 erg.  Output: runs\be_500k_sph2_keep\t_gravb_31371.txt and _D.txt.
+
+* **The Etot drift reproduces with gravity alone.**  Particles moved along x0 + v t for
+  0.4 yr (everything else frozen; deposit + full gravity after each of K steps; work
+  W = sum 1/2 m (a_old + a_new).dx in f64):
+
+  | moving | K=10 | K=20 | K=40 | per yr |
+  |---|---|---|---|---|
+  | all | -4.02e36 | -4.21e36 | -4.10e36 | -1.0e37 erg/yr |
+  | stay on one level | +2.17e37 | +2.16e37 | +2.18e37 | +5.4e37 |
+  | 36 that cross a box face | -2.58e37 | -2.59e37 | -2.59e37 | -6.5e37 |
+  | control, root level only | +-1.6e35 (noise, f32 potential) | | | |
+
+  Independent of K, so not a step-size error: the mesh force is not the gradient of
+  the booked Egrav.  (I first wrote that -1.0e37 erg/yr equals the run's drift; wrong,
+  see "Correction" below: the drift is ~6e37 erg/yr.)
+* Breakdown (K=10, non-crossers): leaf levels 0-3 -2.8e35/yr (nothing); 4-10
+  +3.2e37/yr (4.9% of their dEgrav); 11 (core) +2.2e37/yr (1.3%).  Within 2 cells of
+  any box face +3.5e37/yr (17% of their dEgrav); further in +1.8e37/yr (0.9%).
+  Crossers: the jump of their own term 1/2 m (phi - m phi_self) when the leaf changes
+  sums to -2.8e36 erg, 11% of their mismatch; the rest is in the other particles' terms.
+  The total is a residual of parts of both signs, each several times larger.
+* Forces: net force |sum m a| / sum m|a| = 5.8e-6 (reciprocal overall).  Vs direct sum
+  (Plummer eps = own leaf cell, targets on levels >= 4): median 0.3-0.6% inside boxes,
+  1.1% (90%: 3.3%) in the outermost cell; outside a finer box 0.4-0.7%.  Deep in the
+  finest level (the core) median 6%, radial -5%: the mesh pulls ~5% less than the
+  Plummer sum (the core is ~8 cells across; resolution, not boundaries).  Force jump on
+  entering a finer box (child vs parent at the same point): ~1% at levels 4-6, 2-4%
+  (90%: 5-9%) at levels 8-10 in the first child cell, 0.2-1% further in.
+* **Leading candidate (not proven): the mass inside a child box is split by cell, not
+  by particle.**  The child's own (isolated) potential uses its CIC deposit (cloud one
+  child cell wide) cut at the box face; the parent's subtracted "inside" mass is the
+  parent's CIC deposit (cloud two child cells wide) in the parent cells under the box.
+  In 1-D, a particle at s child cells from the face is counted by the child level with
+  weight 1 + clamp(s + 1/2, 0, 1) - clamp(s/2 + 1/2, 0, 1): from 0.75 (s = -1/2,
+  outside) to 1.25 (s = +1/2, inside), 1 beyond one cell.  This weight changes the
+  potential every particle on the child level feels, i.e. Egrav, while the force on the
+  particle itself (from its own leaf) does not contain it.  Static check: the child
+  grids hold +0.5e-4 to +5e-4 more mass than the parent subtracts (10 of 11 levels
+  positive; density rises inward, so the overweighted inner half outweighs the outer).
+  Fix to try (opt-in): split by particle - each child's isolated solve takes the
+  particles whose leaf is that level or finer (clouds allowed past the face into the
+  padding), and the parent subtracts the same particles' deposit on its own grid; then
+  every particle is counted exactly once on every level.  Test: t_gravb.py parts C and
+  D should drop to the interior 0.9% (or less), then t_core.py energy per big step.
+* The interior +0.9% (cells away from faces) is the usual PM inconsistency (force from
+  a 2-point difference of phi interpolated with CIC is not the exact gradient of the
+  CIC-interpolated energy); the root-only control is too noisy (float32 phi) to show it.
+
+* **Correction: gravity explains only ~1/6 of the drift.**  The run's drift since the
+  resume is 1.07e40 erg in 174 yr (-3.5664e41 -> -3.6730e41) = ~6e37 erg/yr; I had
+  read it as 1e39 (factor 10).  The be_500k_sph2 rate at ckpt 16787 (-5.2e37 erg/yr,
+  t_core) was right.  t_core.py from ckpt 31371 with the run's settings: 4 big steps
+  -3.6e36, -9.3e37, -5.2e37, -9.9e37 erg (sum -2.47e38 over 3.87 yr = -6.4e37/yr).
+* **--grav-split particle (opt-in, 2 Dec night)** implements the fix above, as shell
+  (leaf = k) + inner (leaf > k) deposits with whole clouds, no subtraction.  t_gravb
+  (output _split2.txt):
+
+  | moving (K = 10/20/40) | cell split | particle split |
+  |---|---|---|
+  | all | -1.0e37/yr | +2.0e37/yr |
+  | stay on one level | +5.4e37 | +2.7e37 |
+  | 36 crossers | -6.5e37 | -6.2e36 (= sum of own-term jumps, -2.56e36 erg) |
+  | stay, < 2 cells from a face | +3.5e37 (17%) | +7.5e36 (3.1%) |
+  | stay, >= 2 cells from faces | +1.84e37 (0.87%) | +1.85e37 (0.87%) |
+  | stay, leaf 11 (core) | +2.2e37 | +2.1e37 |
+
+  Net force 5.8e-6 -> 1.0e-6.  The boundary terms are gone as predicted; what is left
+  is the interior +0.9% (core +1.3%): the force (2-point difference of phi, CIC
+  interpolated) does ~1% more work than the booked Egrav falls.  The old total -1.0e37
+  was this +2e37 cancelled by the negative boundary terms.  Booked Egrav differs by
+  2.2e38 erg between the splits (cell overcounts inner-face mass).  Round-off: Egrav of
+  one state evaluated 6 times scatters 1.6e35 erg (cell 1.5e35); a first version
+  (subtracting a separate second deposit of the inner particles) scattered 5.4e36.
+  Full physics, t_core 4 big steps: cell -2.47e38, particle -2.91e38 erg over 3.87 yr;
+  per-step scatter ~+-4e37, so no measurable difference.  T_c 903 K, rho_c 1.923e-9 and
+  jets identical.  Wall 762 vs 734 s (+4%).
+* **What else can make ~-5e37 erg/yr?**  The frozen test cannot see effects of motion
+  and time stepping that do not shrink with the step: (1) a particle that changes level
+  changes rung in the middle of the hierarchical kick-drift-kick (the opening half kick
+  on one level's force, the closing on another's; README: ~10% kinetic-energy deficit
+  on entering a finer level) - error per crossing, independent of cfl, i.e. constant per
+  year, matching the cfl test; (2) stale coarse potentials (levels recomputed only when
+  due) - should scale with the step, so less likely; (3) the kinetic-pressure energy
+  bookkeeping: |kp_fix| 1e-5..6e-5 of E_w per big step; E_w of the core gas is ~1e42
+  erg, so 1e37-6e37 erg per big step - the same order as the drift (check what the
+  correction does with it before blaming it).  Next test: per-substep bookkeeping of
+  Etot in t_core split into the particles that changed leaf level / rung during the step
+  and those that did not, plus the kp_R sum in erg.
+* The interior PM inconsistency could be removed by the energy-conserving PM force
+  (a_p = minus the gradient of the CIC interpolation of phi: exact for the booked
+  energy, but piecewise constant in a cell and not exactly momentum conserving -
+  Hockney & Eastwood's trade-off).  Not worth it while it is a minority of the drift.
+
+## Speed at ckpt 31371 (2 Dec night, tools/t_speed.py, rho_c 1.9e-9, T_c 911 K)
+
+Run settings (cfl 0.25, --sph-nlist on) but the default radiation solver (t_speed has no
+packed option), output runse_500k_sph2_keep	_speed_31371.txt.
+* Finest level (70,155 particles, 69,838 kinetic pressure): SPH limit 0.0154 yr,
+  free-fall 0.025, cell Courant 0.048; levels 0-8 Courant-limited.  At ckpt 16787 the
+  SPH limit was 0.023 yr at cfl 0.15, i.e. 0.038 at cfl 0.25: the step is 2.5x shorter
+  (predicted from h ~ rho^-1/3, v_sig ~ T^1/2 on the adiabat: 5.9^0.53 = 2.6).
+* 2151 ms per substep, 126 substeps per big step of 0.985 yr: 13.1 yr/h with the
+  default radiation solver.  Radiation 774 (64-88 CG iterations; the run's packed solver
+  is ~4x faster), kinetic pressure 770 (_density 332 in 4 calls, _nl_build 242, _forces
+  177), refine 160, heating/cooling 142, collisions 122, kick+drift 57, deposit 57,
+  gravity 43.
+* SPH per substep ~1.9x the 16787 value with the list: 25% more kinetic-pressure
+  particles, and the search level is chosen poorly for some: 11,654 particles have 2h
+  just above the next finer cell (median 2h/cell 0.6-0.9); those on search levels 6-8
+  scan ~27-30k candidates each (median overall 1598, mean 4111).  A finer search grid
+  for them (k up to 4 already allowed) or a search radius check one level finer would
+  cut _nl_build.
+* So ~4x fewer simulated years per hour than at the resume: 2.5x shorter steps x ~1.6x
+  more work per substep.
+
+## Where the Etot drift goes (3 Dec early, ckpt 31371, t_core ledger + t_estage)
+
+All from ckpt 31371 with the run's settings (cfl 0.25, list on, packed radiation 1e-4).
+* t_core ledger, 4 big steps (3.87 yr): dEtot -2.305e38 = gravity error -1.259e38 +
+  rest -1.046e38 erg (-5.96e37 = -3.25e37 + -2.70e37 erg/yr).  Per step gravity error
+  +2.2e37, -3.8e37, -5.1e37, -5.9e37 (|dEgrav| 3.3 -> 8.0e39 per step as the infall
+  speeds up; error ~0.7% of the gravity work); rest -3.0, -3.1, -2.7, -1.7e37.
+* rtol 1e-6, 3 steps: gravity -2.59e37, rest -2.88e37 erg/yr (radiation tolerance not
+  it).  All levels' gravity every substep, 3 steps: gravity -2.83e37, rest -2.89e37
+  (stale potentials not it; one step -2e36, the next -1.0e38: per-step scatter).
+* t_estage, 2 big steps (1.948 yr), default rounding.  Unbooked = stage's change of
+  E_nongrav - W_grav + its change of kp_R:
+
+  | stage | default | --exact-rounding on |
+  |---|---|---|
+  | kinetic-pressure collisions | -2.52e37 | -1.30e36 |
+  | kicks (gravity + pressure) | -2.36e37 | -8e35 |
+  | DSMC collisions | -6.9e36 | -8.0e36 |
+  | drift (+ escapes) | -2.2e36 | -2.2e36 |
+  | radiation | -2.1e36 | -2.1e36 |
+  | switch + switch fix, correction | 0 | 0 |
+  | rest (sum) | -6.01e37 | -1.43e37 |
+  | gravity error | -9.9e36 | -2.16e37 |
+  | dEtot | -7.00e37 | -3.59e37 |
+
+* The bias, measured on this GPU (2^24 samples, default fast math): |iso()|^2 - 1 =
+  -9.85e-8 (fast_math off: -5.6e-9; f64-built, rounded: +-1e-11); an f32 rescale
+  w sqrt(E1/E0): -2.1e-8 (f64 ratio and root: -2.9e-9, the f32 rounding of E1 itself).
+  Kinetic-pressure collisions: 9.8e-8 x E_w (1.0e42 erg) x 253 calls = 2.5e37 erg, the
+  measured loss to 1%.
+* Remaining after --exact-rounding: ~-1.8e37 erg/yr (2 steps; gravity scatter large).
+  (1) gravity dynamics, ~-1e37 to -3e37 erg/yr, ~0.5% of the gravity work: not stale
+  potentials, not step size (cfl test), frozen-path inconsistency -1e37 of it.  Next:
+  the leaf-level / rung change inside the kick-drift-kick (a particle's closing half
+  kick on another level's force, and a rung change mid-step).  (2) DSMC collisions
+  -4e36/yr: collide_pairs has more f32 work (sqrt(2 Erel / (wi wj)), Larsen-Borgnakke
+  partitions) - same kind of fix.  (3) drift -1e36/yr (escapes tally?), radiation
+  -1e36/yr: small.
+* Before recommending --exact-rounding for the run: a longer t_core comparison (wall
+  cost; f64 sin/cos is slow on GeForce but called once per collision), and the owner's
+  decision to make it the default.
+
+## Overnight 3 Dec: A/B, DSMC guard, radiation, rung test (ckpt 31371)
+
+Outputs in runse_500k_sph2_keep: t_core_31371_ab_{off,on}.txt, t_estage_31371_guard.txt,
+t_estage_31371_rad1e-6.txt, t_core_31371_onerung.txt (PowerShell wrote them as UTF-16).
+
+* A/B, 10 big steps each (erg/yr):
+
+  | | dEtot | gravity error | rest |
+  |---|---|---|---|
+  | exact rounding off | -1.23e38 | -9.39e37 | -2.95e37 |
+  | exact rounding on (incl. DSMC guard) | -9.74e37 | -9.46e37 | -2.80e36 |
+  | on + ONERUNG=1 (6 steps) | -6.09e37 | -5.77e37 | -3.18e36 |
+
+  Per-step gravity error grows with the gravity work (dEgrav -3.3e39 per step at the start,
+  -1.5e40 after 10 steps) at ~-1% of it; the rest stays flat.  So the drift rate in the
+  log will keep growing as the core phase speeds up, and with the flag on it is almost
+  all gravity.
+* Stage ledger with exact rounding + guard (2 big steps, erg/yr), run 1 / run 2 (rtol 1e-6):
+  DSMC -1.03e36 / -4.17e36 (without guard, 3 Dec early: -4.1e36); kp collisions -6.7e35
+  both; drift -1.11e36 both; radiation -1.06e36 both; rest sum -4.3e36 / -7.4e36.
+* DSMC guard, open question: coll_fix net +1.6e39 erg (|d| 2.1e39) in run 1, +6.8e38
+  (8.5e38) in run 2, ~2e-6 of the energy that passes through pair collisions.  Two
+  candidates to test next (CPU, one collide_pairs call on a saved state):
+  (1) f32 chemistry: above 700 K chemistry runs in every colliding pair, and
+  eD (1 - f2 - fi) with f2 ~ 0.99999 in f32 has an ulp of eD x 6e-8 ~ 1e-4 (km/s)^2,
+  ~2e-4 of the pair's thermal energy - the guard would see that as a deficit.  But then
+  the stage without the guard should lose the net 1.6e39, and it lost 8e36.  (2) a particle
+  in two pairs of the same pass (E0 then stale).  Test: per-pair d histogram with chemistry
+  off / on, and a check that pa/pb hold each particle once.  Until then: do not
+  recommend --exact-rounding; the iso() and rescale parts alone (3 Dec early, without the
+  guard) were fine and could be split into their own flag.
+* Radiation: -1.06e36 erg/yr at both tolerances - from distributing the exchange to the
+  particles (apply step), not the solver.  Small (1e-3 of the drift budget); not chased.
+* Gravity: not stale potentials, not the radiation, not the hierarchical rungs (ONERUNG),
+  not the level split (--grav-split).  Left: (a) the leapfrog's own energy error in a
+  speeding-up infall - repeat the CFLX=0.5 test with the ledger (error should fall 4x if
+  it is this); (b) force not the gradient of the booked potential inside boxes (frozen
+  paths: +0.9% interior, sign opposite) - repeat t_gravb part C from a later checkpoint.
+

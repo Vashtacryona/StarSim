@@ -9,7 +9,10 @@
 # Setup of the kinetic-pressure mode copied from run.py main().
 #   env CKPT_RUN (folder with config.json), CKPT_FILE, STARSIM_ARCH=cuda, CFLX (scales cfl, ff_frac),
 #       SPH_NLIST=1 (--sph-nlist on), RADEVERY (radiation every N substeps),
-#       FASTRAD=1 (--fast-radiation), RADRTOL (--rad-rtol)
+#       FASTRAD=1 (--fast-radiation), RADRTOL (--rad-rtol), GRAV_SPLIT=1 (--grav-split particle),
+#       FRESHGRAV=1 (all levels' potentials every substep), ONERUNG=1 (every particle on the
+#       finest rung: tests the hierarchical kicks).  Prints an energy ledger per big step:
+#       gravity error (dEgrav + work of the gravity kicks) and the rest of dEtot
 #   python tools\t_core.py NBIG
 import os as _o, sys as _s
 _s.path.insert(0, _o.path.dirname(_o.path.dirname(_o.path.abspath(__file__))))   # project root
@@ -19,6 +22,9 @@ from starsim.run import Simulation
 
 run = _o.environ.get('CKPT_RUN', 'runs/be_500k_sph2_keep')
 cfg = json.load(open(_o.path.join(run, 'config.json'))); cfg.update(arch=ARCH, profile=False)
+if _o.environ.get('EXACTROUND'):                                 # env EXACTROUND=1/0: --exact-rounding on/off
+    cfg['exact_rounding'] = _o.environ['EXACTROUND'] == '1'
+print('exact rounding (directions, rescales in f64):', bool(cfg.get('exact_rounding', False)), flush=True)
 if _o.environ.get('CFLX'):                       # scale cfl and ff_frac (time-integration error test)
     cfg.update(cfl=cfg['cfl'] * float(_o.environ['CFLX']), ff_frac=cfg['ff_frac'] * float(_o.environ['CFLX']))
     print(f"cfl {cfg['cfl']:g}, ff_frac {cfg['ff_frac']:g}", flush=True)
@@ -27,6 +33,8 @@ if _o.environ.get('RADEVERY'):                   # radiation solved every N subs
 ck = _o.environ.get('CKPT_FILE') or sorted(glob.glob(_o.path.join(run, 'checkpoints', 'ckpt_*.npz')))[-1]
 print("checkpoint", ck, flush=True)
 sim = Simulation(cfg, state=dict(np.load(ck))); H = sim.H; g = sim.gas
+H.grav_split = _o.environ.get('GRAV_SPLIT', '0') == '1'      # env GRAV_SPLIT=1: --grav-split particle
+print('gravity split by particle:', H.grav_split, flush=True)
 # --- as run.py main()
 sim.H.safe_mode = True
 kr = float(cfg['kp_rho'])
@@ -43,6 +51,28 @@ if _o.environ.get('RADRTOL'):                               # env RADRTOL: --rad
     _gm.Mesh.rtol = float(_o.environ['RADRTOL'])
 print("fast radiation:", H.fast_radiation, " radiation tolerance:", _o.environ.get('RADRTOL', '1e-3'), flush=True)
 print("SPH neighbour list:", H.sph_nlist, " relax passes:", H.sph_relax, flush=True)
+if _o.environ.get('FRESHGRAV') == '1':                     # env FRESHGRAV=1: every level's potential every substep
+    _grav0 = H.gravity
+    H.gravity = lambda step=None, due_levels=None: _grav0()
+    print("gravity: all levels recomputed every substep (test)", flush=True)
+if _o.environ.get('ONERUNG') == '1':                       # env ONERUNG=1: every particle kicked every substep
+    # (test of the hierarchical kicks: all particles take the finest level's rung, so a particle
+    #  that changes leaf level is always kicked with the same step as its new neighbours; levels
+    #  still re-solve gravity and collide on their own steps)
+    import taichi as _ti
+
+    @_ti.kernel
+    def _all_rung(r: _ti.i32):
+        for p in range(g.n[None]):
+            if g.m[p] > 0:
+                g.rung[p] = r
+
+    def _one():
+        _all_rung(int(g.s_lev.to_numpy()[:len(H.levels)].min()))
+    _sr0, _rr0 = g.set_rungs, g.reassign_rungs
+    g.set_rungs = lambda: (_sr0(), _one())[0]
+    g.reassign_rungs = lambda tau, tz: (_rr0(tau, tz), _one())[0]
+    print("kicks: every particle on the finest rung (test)", flush=True)
 # --- what advance() does before its first step (particle locals, kinetic-pressure set-up)
 H.deposit(); H.gravity()
 R_, off = H.random_lattice()
@@ -97,6 +127,22 @@ print("start jets:", jets(), flush=True)
 # --- 3. big steps
 d0 = sim.diagnostics(); prev = d0; g.kp_Rp.from_numpy(np.zeros(5)); t0 = time.time()
 print(f"start Etot={d0['Etot']:.5e} Egrav={d0['Egrav']:.4e} T_c={d0['T_c']:.0f} rho_c={d0['rho_max']:.3e}", flush=True)
+from starsim.constants import M_sun
+eg_prev = getattr(sim, 'eg_remesh', 0.0); led = []
+# leaf-level changes: counted at every deposit (where levels are re-assigned), inward / outward
+cross = [0, 0]
+_dep0 = H.deposit
+
+
+def _dep_count(*a, **k):
+    n0 = g.n[None]; l0 = g.lev_leaf.to_numpy()[:n0]
+    out = _dep0(*a, **k)
+    l1 = g.lev_leaf.to_numpy()[:n0]; ok = g.m.to_numpy()[:n0] > 0
+    cross[0] += int(((l1 > l0) & ok).sum()); cross[1] += int(((l1 < l0) & ok).sum())
+    return out
+
+
+H.deposit = _dep_count
 for i in range(int(sys.argv[1]) if len(sys.argv) > 1 else 3):
     s0 = sim.step
     dt = sim.advance(); d = sim.diagnostics()
@@ -106,5 +152,20 @@ for i in range(int(sys.argv[1]) if len(sys.argv) > 1 else 3):
           f"kpfix={sim.kp_fix:+.1e} n_kp={nkp} T_c={d['T_c']:.0f} rho_c={d['rho_max']:.3e}", flush=True)
     print(f"    parts / E_w: floors {Rp[0]/Ew:+.2e} edge+relax {Rp[1]/Ew:+.2e} switching {Rp[2]/Ew:+.2e}"
           f"   (PdV booked {Rp[3]/Ew:+.2e}, gravity work {Rp[4]/Ew:+.2e})", flush=True)
+    # energy ledger: gravity's own balance = change of the booked Egrav (re-mesh jumps
+    # removed) + kinetic energy the gravity kicks gave (kp_Rp[4], M_sun (km/s)^2);
+    # everything else = dEtot - that
+    egr = getattr(sim, 'eg_remesh', 0.0); dEg = d['Egrav'] - prev['Egrav'] - (egr - eg_prev); eg_prev = egr
+    Wg = Rp[4] * M_sun * 1e10; Gerr = dEg + Wg; dE = d['Etot'] - prev['Etot']
+    print(f"    ledger [erg]: dEgrav {dEg:+.4e} + gravity work {Wg:+.4e} = gravity error {Gerr:+.3e};"
+          f"  rest {dE - Gerr:+.3e}  (dEkin {d['Ekin']-prev['Ekin']:+.3e} dEint {d['Eint']-prev['Eint']:+.3e}"
+          f" dEchem {d['Echem']-prev['Echem']:+.3e} dErad {d['Erad']-prev['Erad']:+.3e})", flush=True)
+    print(f"    leaf-level changes this big step: inward {cross[0]}, outward {cross[1]}", flush=True)
+    led.append((dt, dE, Gerr, cross[0], cross[1])); cross[0] = cross[1] = 0
     prev = d
 print(f"total dEtot={prev['Etot']-d0['Etot']:+.3e} over {sim.t - d0['t']:.3f} yr; end jets:", jets(), flush=True)
+L = np.array(led); T = L[:, 0].sum()
+print(f"leaf-level changes: inward {int(L[:,3].sum())}, outward {int(L[:,4].sum())}; "
+      f"corr(gravity error, inward) {np.corrcoef(L[:,2], L[:,3])[0,1] if len(L) > 2 else float('nan'):+.2f}", flush=True)
+print(f"ledger totals: dEtot {L[:,1].sum():+.3e} = gravity error {L[:,2].sum():+.3e} + rest {L[:,1].sum()-L[:,2].sum():+.3e} erg "
+      f"over {T:.3f} yr ({L[:,1].sum()/T:+.2e} = {L[:,2].sum()/T:+.2e} + {(L[:,1].sum()-L[:,2].sum())/T:+.2e} erg/yr)", flush=True)

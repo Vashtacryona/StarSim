@@ -80,10 +80,18 @@ Run from the project root; all take `STARSIM_ARCH=cuda` to use the GPU (default 
 * t_core.py NBIG - from a first-core checkpoint with SPH kinetic pressure (default: latest
   in runs\be_500k_sph2_keep): viscous vs P dV heating by radius, axis-jet measure, then
   NBIG big steps with dEtot, kp_fix and its parts kp_Rp.  env CKPT_RUN, CKPT_FILE, CFLX.
+* t_estage.py NBIG - energy ledger by stage of advance() from a checkpoint (what each
+  stage changes, minus gravity work, vs what it books in kp_R).  env EXACTROUND,
+  GRAV_SPLIT, SPH_NLIST, FASTRAD, RADRTOL.  ~6 min per big step at ckpt 31371.
+* t_gravb.py - gravity alone from a checkpoint (default: latest in _keep): net force,
+  mesh vs direct sum by distance to box faces, and work of the mesh force vs change of
+  the booked Egrav along frozen straight paths (the Etot-drift test; ~10 min GPU).
+  env PARTS (C, D), T, NT.
 * t_nlist.py - --sph-nlist check: same state, cell search twice vs list; PASS if the
   list differs from the cell search no more than the cell search from itself.
 * t_core.py, t_speed.py, t_grid.py take env SPH_NLIST=1; t_core.py also SPH_RELAX,
-  RADEVERY, CFLX.
+  RADEVERY, CFLX, EXACTROUND, FRESHGRAV, ONERUNG=1 (every particle on the finest rung).
+* PowerShell `*>` writes UTF-16 files: read them with `iconv -f UTF-16` in bash.
 * t_radcmp.py - radiation step from one state: default solver twice and packed
   (--fast-radiation) several times, then both at tolerances 1e-3/1e-4/1e-5 against a
   1e-6 reference.  t_radop.py - both solvers' operators and CG reductions compared.
@@ -139,7 +147,7 @@ Run from the project root; all take `STARSIM_ARCH=cuda` to use the GPU (default 
    thermal speed; energy differences go back to the newcomers (kp_switch_fix).
    Global correction (`kp_R` -> "energy correction" in the log) should now stay small.
 
-## Current status (2 Dec 2026, morning)
+## Current status (2 Dec 2026, night)
 
 * be_500k_sph2 ran 12 h to rho_c 2.9e-10, T_c 403 K (first core 1.34e-2 M_sun, 3.2 AU).
   The 1 Dec SPH fixes work on the GPU: no Etot rise, correction ~1e-4 per big step,
@@ -147,8 +155,16 @@ Run from the project root; all take `STARSIM_ARCH=cuda` to use the GPU (default 
   Results in NEXT_STEPS.md ("Second GPU run ...").  Restart checkpoints (switch-on,
   early core, 1e-11, final) in runs\be_500k_sph2_keep; aborted first attempt in
   runs\be_500k_sph2_abort1.  Resume with `--resume runs\be_500k_sph2`.
-* Open: Etot falls ~5e37 erg/yr in the core phase (1.7e-3 |Egrav| over the run); not
-  time-step error (cfl halved: same rate); suspected gravity at level boundaries.
+* Night of 2 Dec: continued 4.1 h with the recommended command to rho_c 1.89e-9,
+  T_c 899 K (gamma 7/5 adiabat: 875 K); stopped at ckpt 31371 (copy in _keep).
+* Open: Etot falls ~6e37 erg/yr in the core phase, growing as the infall speeds up.
+  3 Dec ledger (t_core, t_estage): `--exact-rounding on` (opt-in) cuts the non-gravity
+  part 10x (GPU A/B, 10 big steps: rest -2.95e37 -> -2.8e36 erg/yr, same T_c/rho_c,
+  same speed), but its DSMC pair-energy guard makes corrections far larger than
+  expected (~1e39 erg per 2 yr, unexplained; NEXT_STEPS "Overnight 3 Dec") - not
+  recommended until that is understood.  The rest is gravity, ~-1% of the gravity
+  work per step: not stale potentials, not rungs (t_core ONERUNG=1), not the level
+  split (--grav-split particle, opt-in).  Run resumed 3 Dec 00:30 without the flag.
   T_c/reference in the log is the wrong yardstick (proposed replacement in NEXT_STEPS).
   Speed: ~9 simulated yr per wall hour at the end; 86% of it was the SPH neighbour
   search (NEXT_STEPS.md "Speed profile").  `--sph-nlist on` (opt-in, 2 Dec) does the

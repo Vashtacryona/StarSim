@@ -4,6 +4,128 @@ What changed, why, and how it was checked.  Newest first.  Status: **default** (
 every run), **opt-in** (needs a flag), **test only**.  Details and numbers are in
 NEXT_STEPS.md under the same dates; the owner's requirements are in PRINCIPLES.md.
 
+## 3 Dec 2026 (night) - A/B of --exact-rounding; DSMC pair guard (unresolved); rung test
+
+* **A/B on the GPU** (tools/t_core.py, ckpt 31371, run settings, 10 big steps each,
+  ~9.6 yr): exact rounding off: dEtot -1.23e38 erg/yr = gravity error -9.39e37 + rest
+  -2.95e37; on: -9.74e37 = -9.46e37 + -2.80e36.  The non-gravitational drift falls 10x;
+  T_c 925 K and rho_c 2.05e-9 at the end in both, wall time 1892 s vs 1849 s.  (The
+  first "off" attempt crashed: I edited dsmc.py while it compiled kernels - Taichi reads
+  the source at compile time.  Re-run afterwards with unchanged code.)
+* **DSMC pair-energy guard** (part of `--exact-rounding on`, added 3 Dec night;
+  Gas.pair_energy64 / pair_energy_guard in collide_pairs): the pair's energy before the
+  collision is summed in f64 and the difference after it is put back into the pair's
+  relative motion (momentum unchanged), tallied in coll_fix.  **Result unresolved**:
+  t_estage (2 big steps) gives a DSMC stage of -2.0e36 erg in one run and -8.1e36 in a
+  second (same code, only the radiation tolerance differed; without the guard: -8.0e36),
+  so its effect on the stage is within run-to-run scatter, and its corrections are far
+  larger than round-off of the stage: net +1.6e39 erg, sum |d| 2.1e39 erg in 1.95 yr
+  (second run +6.8e38 / 8.5e38).  If the collisions really lost 1.6e39 the stage without
+  the guard would show it, and it does not.  Not explained yet (candidates in
+  NEXT_STEPS).  The A/B "on" run above included the guard.  **Because of this the run
+  was resumed without --exact-rounding.**  The flag stays opt-in, default off.
+* **Radiation**: stage loss -1.06e36 erg/yr at rtol 1e-6 and at 1e-4 (identical to 3
+  digits): not solver convergence.  **Drift**: -1.1e36 erg/yr, identical in every run;
+  bookkeeping - an escaping particle's m phi (edge cell) is booked in the escape tally,
+  and the same amount appears in Egrav (part of the "gravity error" column).
+* **Gravity, hierarchical kicks ruled out**: t_core.py env ONERUNG=1 (new, test only)
+  puts every particle on the finest rung (kicked every substep).  6 big steps: gravity
+  error -5.77e37 erg/yr vs -5.6e37 for the same 6 steps with hierarchical kicks; per
+  step similar.  Leaf-level changes (~88 inward, ~14 outward per big step) correlate
+  weakly with the error in the 10-step runs (-0.19, -0.25).  The gravity error is
+  ~-1% of the gravity work each step (0.4-1.4%) and grows with it (3e39 -> 1.5e40 erg
+  per step over 10 steps as the infall speeds up).  Still open.
+* **Run resumed** (owner's request) at 00:30 with the recommended command (no
+  --exact-rounding).
+
+## 3 Dec 2026 (early) - where the Etot drift goes; --exact-rounding (opt-in)
+
+* **Energy ledger** (tools/t_core.py, ckpt 31371, run settings, 4 big steps): dEtot
+  -5.96e37 erg/yr = gravity's own balance (dEgrav + work of the gravity kicks, re-mesh
+  removed) -3.25e37 + everything else -2.70e37.  For this the diagnostic kp_Rp[4]
+  (gravity work) now uses the mean velocity over the whole kick (gravity + pressure);
+  with the gravity-only velocities a core near equilibrium booked +-m (g h)^2 / 2 per kick
+  on each side (+8.4e38 / -8.5e38 erg per big step, cancelling).  Diagnostic only.
+* Ruled out: the radiation tolerance (rtol 1e-6: rest -2.88e37 erg/yr vs -2.70e37);
+  stale coarse potentials (all levels every substep: gravity -2.83e37 vs -3.25e37 erg/yr;
+  per-step scatter +-5e37); the kinetic-pressure correction itself (it returns exactly
+  what was booked); splitting (~1e31 erg).
+* **New tools/t_estage.py (test only)**: every energy-changing stage of advance() wrapped;
+  the change of the non-gravitational energy (device sum; equals diagnostics() to 9
+  digits) minus the gravity work, and what the stage booked in kp_R.  Over 2 big steps
+  (1.95 yr) the unbooked losses were: kinetic-pressure collisions -2.52e37 erg, kicks
+  -2.36e37, DSMC collisions -6.9e36, drift -2.2e36, radiation -2.1e36 (sum = the rest,
+  -6.0e37).  The mode switch and its fix cancel exactly (+3.9e37 / -3.9e37 booked).
+* **Cause: biased float32 rounding on the GPU.**  Taichi's default fast math makes
+  sin/cos approximate: the random direction iso() has mean squared length 1 - 9.8e-8,
+  so w = sqrt(w2) iso() loses 9.8e-8 of the energy per collision (x E_w ~1.0e42 erg x
+  253 calls = 2.5e37 erg: the whole kinetic-pressure collision loss).  The kicks'
+  rescale w0 sqrt(E1/E0) in f32 loses 2.1e-8 per rescale (fast division).
+* **New `--exact-rounding on|off` (opt-in, experimental; default off = unchanged)**:
+  iso() built in f64 and rounded per component (bias 1e-11), and the kicks' three
+  energy rescales through Gas.sqrt_ratio (ratio and root in f64; bias <3e-9).  Same
+  stage ledger, same checkpoint: kinetic-pressure collisions -1.3e36 (was -2.5e37),
+  kicks -8e35 (was -2.4e37), rest -1.43e37 (was -6.0e37); dEtot -3.6e37 over 1.95 yr
+  (-1.8e37 erg/yr, was ~-6e37).  T_c / rho_c unchanged.  Left: gravity (~-1e37 to
+  -3e37 erg/yr, dynamic, not stale potentials), DSMC collisions -4e36/yr (also f32,
+  not yet traced), drift -1e36/yr, radiation -1e36/yr.  Old checkpoints load; resuming
+  with the flag changes only future rounding.
+* t_core.py: energy ledger per big step; env FRESHGRAV=1, EXACTROUND.  t_estage.py:
+  env EXACTROUND, GRAV_SPLIT.
+
+## 2 Dec 2026 (night) - be_500k_sph2 continued; gravity energy test; --grav-split (opt-in)
+
+* **Run continued** with the recommended settings (--sph-nlist on, cfl 0.25,
+  --fast-radiation --rad-rtol 1e-4) from ckpt 16787 for 4.1 h: t 158298 -> 158472 yr,
+  rho_c 3.2e-10 -> 1.89e-9, T_c 431 -> 899 K (gamma 7/5 adiabat from the start point:
+  875 K), core 1.73e-2 M_sun, R90 1.8 AU.  Speed fell from ~80-100 to ~18-35 yr/h as the
+  core contracted.  Etot -3.5664e41 -> -3.6730e41.  Stopped on request (control file)
+  at ckpt 31371, copied to runs\be_500k_sph2_keep\checkpoints.
+* **New test tools/t_gravb.py (test only)**: gravity alone from a checkpoint.  A: net
+  force; B: mesh force vs direct summation by distance to level-box faces, force jump on
+  entering a finer box; C: particles moved along straight paths with everything else
+  frozen, work of the mesh force vs change of the measured Egrav (the Etot term), three
+  step counts, root-level-only control; D: breakdown by subset.  PARTS env selects C/D.
+* **Gravity alone (frozen straight paths):** the mismatch dEgrav + W is -1.0e37 erg/yr,
+  independent of the step count (10/20/40): the mesh force is not exactly minus the
+  gradient of the Egrav the code books.  It is the sum of larger parts of both signs:
+  36 particles that cross a box face in 0.4 yr -6.4e37/yr; non-crossing particles within
+  2 cells of a face +3.5e37/yr (17% of their dEgrav); all others +1.8e37/yr (0.9%).
+  Forces themselves are good: net force 6e-6 of sum m|a|; vs direct sum ~0.3-0.6% inside
+  boxes, ~1% (90%: 3%) in the outermost cell; force jump on entering a finer box 1-4%
+  median (90%: up to 9% at levels 9-10).
+* **CORRECTION (same night): this is NOT the main cause of the Etot drift.**  I first
+  wrote that -1.0e37 erg/yr "equals the run's drift"; I had misread the log by a factor
+  10.  The run lost 1.07e40 erg in the 174 yr since the resume (-3.5664e41 ->
+  -3.6730e41), ~6e37 erg/yr, and t_core.py from ckpt 31371 gives -6.4e37 erg/yr
+  (4 big steps, steps between -4e36 and -1e38).  Gravity's frozen-path inconsistency is
+  ~1/6 of that, and changing it (--grav-split particle, below) did not change the drift
+  measurably.  The cause of most of the drift is still open (NEXT_STEPS.md).
+* **New `--grav-split cell|particle` (opt-in, experimental; default cell = unchanged).**
+  particle: a box's own mass is the particles whose leaf is that box or finer, deposited
+  whole (one ghost layer, fft_conv_x), as two disjoint parts (shell = leaf exactly k,
+  inner = leaf > k), so the child gets outside + shell potential without subtraction.
+  Every particle is counted once on every level (cell: weight 0.75-1.25 within one cell
+  of a face).  Checks (t_gravb.py, ckpt 31371): net force 6e-6 -> 1e-6; frozen-path
+  mismatch: crossers -6.4e37 -> -6.2e36/yr (now exactly their own-term jump, the
+  unavoidable change of resolution), near faces +3.5e37 (17%) -> +7.5e36/yr (3%),
+  interior unchanged +1.85e37/yr (0.9%, ordinary PM force/energy inconsistency); total
+  -1.0e37 -> +2.0e37/yr (the old total was a cancellation).  Booked Egrav run-to-run
+  noise 1.6e35 erg (cell 1.5e35); a first version that subtracted a second deposit had
+  5e36 (float32 round-off of the core's potential did not cancel) - fixed before any
+  run.  Full physics (t_core.py, 4 big steps, ckpt 31371, run settings): Etot
+  -2.47e38 (cell) vs -2.91e38 erg (particle) over 3.87 yr - the same within the
+  step-to-step scatter; T_c, rho_c, jets the same; wall +4%.  Resuming with a different
+  split books the change of the measured Egrav (2.2e38 erg here) like a re-mesh.
+  Status: opt-in, correct at the boundaries, no measured benefit to the drift yet; not
+  recommended for the run.
+* **Speed at ckpt 31371** (t_speed.py, default radiation solver): finest step 0.0154 yr
+  (SPH limit), 2.5x shorter than at ckpt 16787 for the same cfl (as expected: h ~ rho^-1/3,
+  v_sig ~ T^1/2); cost per substep up ~1.6x (SPH 770 ms: 70.6k kinetic-pressure particles
+  vs 56k, list build 242 ms, some particles searched on coarse levels with ~30k
+  candidates).  Together ~4x slower per simulated year, as seen in the log.
+* No code in starsim/ changed except the opt-in --grav-split.
+
 ## 2 Dec 2026 (evening) - radiation solver tolerance; --fast-radiation validated
 
 * **`--fast-radiation` (packed solver, radpack.py) has no bug.**  The earlier verdict

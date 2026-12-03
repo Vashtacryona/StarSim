@@ -8,6 +8,13 @@ peak and aligned with the parent's cells.  Up to `max_levels` levels.
 Gravity: each level's potential is the parent's potential of the mass OUTSIDE
 the child box (interpolated) plus the child's own isolated potential of the
 mass inside it, so the inside mass is counted once, at the finer resolution.
+Default: "inside" is by cell (the child's CIC deposit cut at its faces, the parent's
+deposit in the cells under the box) - a particle within a cell of a face is then
+counted with weight 0.75-1.25 by the child (tools/t_gravb.py).  --grav-split particle
+(grav_split = True): "inside" is the particles whose leaf is the child or finer, on
+both grids, clouds kept whole (one ghost layer) - every particle counted exactly once;
+a level's own particles are deposited as shell (leaf = level) + inner (leaf > level),
+so the child gets outside + shell without any subtraction.
 
 Radiation: levels are solved coarse to fine; a child takes its boundary values
 from its parent and its solution is averaged back onto the parent.
@@ -15,7 +22,7 @@ from its parent and its solution is averaged back onto the parent.
 import os
 import numpy as np
 import taichi as ti
-from .grid import Mesh, fft_conv, _cp, KMS2
+from .grid import Mesh, fft_conv, fft_conv_x, _cp, KMS2
 from .constants import c, AU, yr, M_sun, G, k_B, m_H
 
 try:
@@ -72,6 +79,7 @@ class Hierarchy:
         self.kp_on = False
         self.kp_rho_on, self.kp_rho_off, self.kp_relax = 1e-13, 3e-14, 3.0
         self.kp_scheme, self.kp_nmin = 0, 8.0     # 1: trusted-cell / isotropic mesh pressure (--kp-mesh 1)        # True: Courant step from the gas (cell bulk speed + sound speed)   # True: the packed all-levels solver (radpack.py, --fast-radiation)
+        self.grav_split = False   # --grav-split particle: inside mass of a box split by particle
         self.grav_cap = 64        # longest interval (in steps) between potential updates of a level
         self.levels = [Mesh(gas, N=N, L=L, center=(0, 0, 0), level=0, parent=None, **self.mesh_kw)]
         self.offsets = [None]                          # parent-cell offset of each child's corner
@@ -195,8 +203,11 @@ class Hierarchy:
         Without `step` (start, new level, restart) every level is recomputed."""
         N = self.N
         nl = len(self.levels)
+        split = bool(getattr(self, "grav_split", False))
         if not hasattr(self, "_phi_np"):
             self._phi_np, self._ext = {}, {}
+        if not hasattr(self, "_outer"):
+            self._outer = {}                     # split: (outside + shell potential, had a child)
         parent_updated = False
         for k, l in enumerate(self.levels):
             if due_levels is not None:          # hierarchical time steps: levels whose step ends now
@@ -207,17 +218,38 @@ class Hierarchy:
             if not due:
                 parent_updated = False
                 continue
-            rho = l.rhoc.to_numpy()
-            phi_in = fft_conv(rho, l.green(), N)
-            if k == 0:
-                phi = phi_in
+            if split:
+                # this level's own particles in two disjoint parts: the shell (leaf exactly
+                # k) and those inside the child box (leaf > k).  The child is handed
+                # outside + shell, so nothing is ever subtracted: no float32 cancellation
+                # of the core's large potential (an earlier version subtracted a second
+                # deposit of the inner particles; its round-off did not cancel: Egrav
+                # scattered by 5e36 erg between identical evaluations)
+                o = self.offsets[k] if k > 0 else None
+                if k > 0 and (parent_updated or k not in self._ext):
+                    oc = self._outer.get(k - 1)
+                    if oc is not None and oc[1]:
+                        self._ext[k] = _interp_child(oc[0], o, N)
+                    else:   # parent last solved without a child (level just added): subtract
+                        p = self.levels[k - 1]
+                        self._ext[k] = _interp_child(self._phi_np[k - 1] - fft_conv_x(p.rho_set(k), p.green(), N), o, N)
+                child = k + 1 < nl
+                shell = fft_conv_x(l.rho_set(k, k) if child else l.rho_set(k), l.green(), N)
+                outer = shell if k == 0 else self._ext[k] + shell
+                self._outer[k] = (outer, child)
+                phi = outer + fft_conv_x(l.rho_set(k + 1), l.green(), N) if child else outer
             else:
-                if parent_updated or k not in self._ext:
-                    p = self.levels[k - 1]; o = self.offsets[k]; n = N // 2
-                    rp = p.rhoc.to_numpy(); mask = np.zeros_like(rp)
-                    mask[o[0]:o[0] + n, o[1]:o[1] + n, o[2]:o[2] + n] = rp[o[0]:o[0] + n, o[1]:o[1] + n, o[2]:o[2] + n]
-                    self._ext[k] = _interp_child(self._phi_np[k - 1] - fft_conv(mask, p.green(), N), o, N)
-                phi = self._ext[k] + phi_in
+                rho = l.rhoc.to_numpy()
+                phi_in = fft_conv(rho, l.green(), N)
+                if k == 0:
+                    phi = phi_in
+                else:
+                    if parent_updated or k not in self._ext:
+                        p = self.levels[k - 1]; o = self.offsets[k]; n = N // 2
+                        rp = p.rhoc.to_numpy(); mask = np.zeros_like(rp)
+                        mask[o[0]:o[0] + n, o[1]:o[1] + n, o[2]:o[2] + n] = rp[o[0]:o[0] + n, o[1]:o[1] + n, o[2]:o[2] + n]
+                        self._ext[k] = _interp_child(self._phi_np[k - 1] - fft_conv(mask, p.green(), N), o, N)
+                    phi = self._ext[k] + phi_in
             self._phi_np[k] = phi
             l.phi.from_numpy(phi.astype(np.float32))
             l.grad()

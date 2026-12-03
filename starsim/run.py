@@ -100,6 +100,7 @@ class Simulation:
         if state is not None and "m" in state:
             self.n_cap = max(self.n_cap, len(state["m"]) + 16)
         self.gas = Gas(self.n_cap, sigma=cfg["sigma"], z_rot=cfg["z_rot"])
+        self.gas.exact_rounding = bool(cfg.get("exact_rounding", False))     # before any kernel that uses iso() compiles
         self.H = Hierarchy(self.gas, N=cfg["grid"], L=cfg["box_AU"], max_levels=cfg.get("max_levels", 12),
                            refine_jeans=cfg.get("refine_jeans", 8.0), n_min=cfg.get("n_min", 8),
                            Z=cfg["Z"], zeta_cr=cfg["zeta_cr"], radiation=cfg["radiation"], gravity=True,
@@ -513,7 +514,8 @@ def default_config(a):
                 coll_f=a.low_conduction or 0.0, kp_rho=a.kinetic_pressure or 0.0,
                 kp_split=a.kp_split or 0.0, kp_method=a.kp_method or "mesh", kp_ngb=a.kp_ngb or 64,
                 sph_nlist=a.sph_nlist == "on", sph_relax=a.sph_relax if a.sph_relax is not None else 3,
-                rad_rtol=a.rad_rtol if a.rad_rtol is not None else 1e-3)
+                rad_rtol=a.rad_rtol if a.rad_rtol is not None else 1e-3,
+                grav_split=a.grav_split or "cell", exact_rounding=a.exact_rounding == "on")
 
 
 def main(argv=None):
@@ -612,6 +614,22 @@ def main(argv=None):
                          "and not reproducible to better than ~0.4%%; 1e-4: ~0.1%% (twice the iterations).  "
                          "With --fast-radiation, 1e-4 is still faster than the default solver at 1e-3.  "
                          "Kept by the run once set; can be changed when resuming")
+    ap.add_argument("--grav-split", choices=["cell", "particle"], default=None,
+                    help="how a refinement box's own mass is separated from its parent's potential.  "
+                         "cell (default, the original): by grid cell - a particle within one cell of a box "
+                         "face is counted with weight 0.75-1.25 by the finer level, and the force is then "
+                         "not the gradient of the booked Egrav (Etot drift, tools/t_gravb.py).  particle "
+                         "(experimental): by particle, clouds kept whole - each particle counted once on "
+                         "every level.  Kept by the run once set; can be changed when resuming (the change "
+                         "of the measured Egrav is booked like a re-mesh)")
+    ap.add_argument("--exact-rounding", choices=["on", "off"], default=None,
+                    help="random directions (collisions, kinetic-pressure isotropy, splitting) and the "
+                         "energy rescales of the kinetic-pressure kicks built in double precision.  off "
+                         "(default, the original): with the GPU's fast sin/cos a direction's squared length "
+                         "averages 1 - 9.8e-8, and an f32 rescale w sqrt(E1/E0) loses 2e-8 of E1 on "
+                         "average: every collision and kick loses energy (~3e37 erg/yr in the first core "
+                         "of be_500k_sph2, tools/t_estage.py).  on (experimental): unbiased to <~3e-9.  "
+                         "Kept by the run once set; can be changed when resuming")
     ap.add_argument("--rad-every", type=int, default=4,
                     help="solve the (implicit) radiation every N steps with the accumulated time step")
     ap.add_argument("--rad-solver", default="jacobi", choices=["jacobi", "mg"],
@@ -647,6 +665,9 @@ def main(argv=None):
         if a.sph_nlist is not None: cfg["sph_nlist"] = a.sph_nlist == "on"
         if a.sph_relax is not None: cfg["sph_relax"] = a.sph_relax
         if a.rad_rtol is not None: cfg["rad_rtol"] = a.rad_rtol
+        gs_old = cfg.get("grav_split", "cell") or "cell"
+        if a.grav_split is not None: cfg["grav_split"] = a.grav_split
+        if a.exact_rounding is not None: cfg["exact_rounding"] = a.exact_rounding == "on"
         if a.cfl is not None: cfg["cfl"] = a.cfl
         if a.ff_frac is not None: cfg["ff_frac"] = a.ff_frac
         if a.split: cfg["split_factor"] = a.split_factor
@@ -690,6 +711,19 @@ def main(argv=None):
     if rr != 1e-3:
         print(f"radiation solve tolerance {rr:g} (default 1e-3)")
     sim.H.fast_radiation = bool(a.fast_radiation)
+    gs = cfg.get("grav_split", "cell") or "cell"
+    sim.H.grav_split = gs == "particle"
+    if a.resume and gs != gs_old:
+        # the measured Egrav differs between the two splits: book the difference like a
+        # re-mesh so Etot stays continuous across the switch
+        sim.H.grav_split = gs_old == "particle"; sim.H.deposit(); sim.H.gravity(); e_old = sim.H.potential_energy()
+        sim.H.grav_split = gs == "particle"; sim.H.gravity(); e_new = sim.H.potential_energy()
+        sim.eg_remesh = getattr(sim, "eg_remesh", 0.0) + (e_new - e_old)
+        print(f"gravity split changed {gs_old} -> {gs}: measured Egrav {e_old:.6e} -> {e_new:.6e} erg (booked)")
+    if sim.H.grav_split:
+        print("gravity: box mass split by particle (--grav-split particle, experimental)")
+    if sim.gas.exact_rounding:
+        print("random directions and energy rescales in double precision (--exact-rounding on, experimental)")
     sim.H.robust_dt = bool(a.robust_dt)
     cf = float(cfg.get("coll_f", 0.0) or 0.0)
     sim.gas.coll_f[None] = cf

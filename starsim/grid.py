@@ -65,6 +65,22 @@ def fft_conv(rho, green, N):
     return np.fft.irfftn(np.fft.rfftn(pad) * green, s=pad.shape)[:N, :N, :N]
 
 
+def fft_conv_x(rhox, green, N):
+    """as fft_conv, for an (N+2)^3 mass grid with one ghost layer on each side (cell i at
+    index i+1: clouds that overhang the box by up to one cell).  The ghost layers go to
+    padding indices -1 = 2N-1 and N; with sources at -1..N and targets at 0..N-1 every
+    separation lies in [-N, N], which the 2N-periodic Green function holds exactly (+-N
+    share the index N and the same distance), so the result is still isolated."""
+    pad = np.zeros((2 * N,) * 3, np.float32); pad[:N + 2, :N + 2, :N + 2] = rhox
+    pad = np.roll(pad, (-1, -1, -1), axis=(0, 1, 2))
+    if _cp is not None:
+        pg = _cp.asarray(pad)
+        return _cp.asnumpy(_cp.fft.irfftn(_cp.fft.rfftn(pg) * green, s=pad.shape)[:N, :N, :N])
+    if _sfft is not None:
+        return _sfft.irfftn(_sfft.rfftn(pad, workers=-1) * green, s=pad.shape, workers=-1)[:N, :N, :N]
+    return np.fft.irfftn(np.fft.rfftn(pad) * green, s=pad.shape)[:N, :N, :N]
+
+
 @ti.data_oriented
 class Mesh:
     def __init__(self, gas, N=64, L=2.0e4, center=(0.0, 0.0, 0.0), level=0, parent=None,
@@ -1309,6 +1325,33 @@ class Mesh:
             self._green = fft_green(-CodeUnits.G / r * self.dx**3)
         return self._green
 
+    def rho_set(self, kmin, kmax=1 << 20):
+        """--grav-split particle: CIC density [code units, as rhoc] on this grid of the
+        particles whose leaf level is in [kmin, kmax] (kmax open: the particles inside
+        box kmin), with one ghost layer each side so no part of a cloud is cut off at a
+        box face.  Returns an (N+2)^3 numpy array for fft_conv_x."""
+        if getattr(self, "rhox", None) is None:
+            self.rhox = ti.field(ti.f32, (self.N + 2,) * 3)
+        self._rho_set(kmin, kmax)
+        return self.rhox.to_numpy()
+
+    @ti.kernel
+    def _rho_set(self, kmin: ti.i32, kmax: ti.i32):
+        for I in ti.grouped(self.rhox):
+            self.rhox[I] = 0.0
+        for p in range(self.gas.n[None]):
+            w = self.gas.m[p]
+            if w > 0 and kmin <= self.gas.lev_leaf[p] <= kmax:
+                u = (self.gas.x[p] - self.lo_f[None]) / self.dx - 0.5
+                b = ti.cast(ti.floor(u), ti.i32); fr = u - b
+                for o in ti.static(ti.grouped(ti.ndrange(2, 2, 2))):
+                    c = b + o + 1
+                    if 0 <= c[0] < self.N + 2 and 0 <= c[1] < self.N + 2 and 0 <= c[2] < self.N + 2:
+                        wt = 1.0
+                        for k in ti.static(range(3)):
+                            wt *= fr[k] if o[k] == 1 else 1.0 - fr[k]
+                        self.rhox[c] += w * wt / (self.dx ** 3)
+
     @ti.kernel
     def grad(self):
         for I in ti.grouped(self.phi):
@@ -1548,8 +1591,8 @@ class Mesh:
                 if tau % (1 << r) == 0:
                     h = 0.5 * unit * ti.cast(1 << r, ti.f32)
                     vg0 = self.gas.v[p]
-                    self.gas.v[p] += self.cic_vec(self.acc, self.gas.x[p]) * h / AU_YR_PER_KMS
-                    ti.atomic_add(self.gas.kp_Rp[4], ti.cast(0.5 * self.gas.m[p] * (self.gas.v[p].dot(self.gas.v[p]) - vg0.dot(vg0)), ti.f64))
+                    dvg = self.cic_vec(self.acc, self.gas.x[p]) * h / AU_YR_PER_KMS
+                    self.gas.v[p] += dvg
                     if self.gas.kp[p] > 0.5 and self.gas.kp_req[None] == 2:
                         # SPH pressure: pair force on the bulk motion, P dV + viscous heating of the
                         # random motion (energy exact in the pair sums); only a floor is booked
@@ -1575,7 +1618,7 @@ class Mesh:
                         ti.atomic_add(self.gas.kp_R[None], -ti.cast(self.gas.m[p] * (thc - th1), ti.f64))
                         ti.atomic_add(self.gas.kp_Rp[0], -ti.cast(self.gas.m[p] * (thc - th1), ti.f64))
                         if th0 > 0:
-                            self.gas.w[p] = w0 * ti.sqrt(thc / th0)
+                            self.gas.w[p] = w0 * self.gas.sqrt_ratio(thc, th0)
                         elif thc > 0:
                             self.gas.w[p] = ti.sqrt(2.0 * thc) * self.gas.iso()
                     elif self.gas.kp_req[None] == 2 and self.gas.kp[p] < 0.5:
@@ -1598,7 +1641,7 @@ class Mesh:
                             thc = ti.max(th0 + dEth, 0.25 * th0)
                             v1 = vr_
                             if th0 > 1e-12:
-                                v1 = ub + dv * ti.sqrt(thc / th0)
+                                v1 = ub + dv * self.gas.sqrt_ratio(thc, th0)
                             self.gas.v[p] = v1
                             rb = self.gas.m[p] * (dEth - 0.5 * (v1.dot(v1) - vr_.dot(vr_)))
                             ti.atomic_add(self.gas.kp_R[None], ti.cast(rb, ti.f64))
@@ -1627,10 +1670,15 @@ class Mesh:
                         ti.atomic_add(self.gas.kp_Rp[0], ti.cast(rb, ti.f64))
                         w1 = w0
                         if th0 > 0:
-                            w1 = w0 * ti.sqrt(thc / th0)
+                            w1 = w0 * self.gas.sqrt_ratio(thc, th0)
                         elif thc > 0:
                             w1 = ti.sqrt(2.0 * thc) * self.gas.iso()
                         self.gas.v[p] = v1; self.gas.w[p] = w1
+                    # diagnostic: work of the gravity kick at the mean velocity over the whole
+                    # kick (gravity + pressure), so that gravity and pressure work add up to
+                    # the kick's kinetic-energy change (with the gravity-only velocities a core
+                    # near equilibrium books +-m (g h)^2 / 2 per kick on each side)
+                    ti.atomic_add(self.gas.kp_Rp[4], ti.cast(0.5 * self.gas.m[p] * (vg0 + self.gas.v[p]).dot(dvg), ti.f64))
 
     @ti.func
     def green_at(self, d):

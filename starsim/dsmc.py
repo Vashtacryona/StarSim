@@ -34,6 +34,7 @@ class Gas:
     def __init__(self, n_max, X=X_DEF, Y=Y_DEF, sigma=2e-15, z_rot=5.0, ortho_para="frozen",
                  chemistry=True):
         self.n_max = n_max
+        self.exact_rounding = False       # --exact-rounding on: random directions and rescales in f64 (set before kernels compile)
         self.n = ti.field(ti.i32, ())
         self.v = ti.Vector.field(3, ti.f32, n_max)
         self.x = ti.Vector.field(3, ti.f32, n_max)
@@ -80,6 +81,7 @@ class Gas:
         self.dx_lev = ti.field(ti.f32, 64)            # cell size per level [AU]
         self.kp_R = ti.field(ti.f64, ())              # energy to return to the thermal motion
         self.kp_Rp = ti.field(ti.f64, 5)              # diagnostics: kick booking, relaxation, switching, pressure-flux energy, gravity work
+        self.coll_fix = ti.field(ti.f64, 2)           # --exact-rounding: pair-energy rounding returned (sum, sum of |.|) [M_sun (km/s)^2]
         self.kp_par = ti.field(ti.f32, 3)             # rho_on, rho_off [g/cm^3], relaxation
         self.kp_msplit = ti.field(ti.f32, ())         # kinetic-pressure gas: split down to this mass [M_sun] (0: off)
         self.kp_lev = ti.field(ti.i32, ())            # 1: pressure from the leaf (gravity) level, 0: statistics level
@@ -168,10 +170,32 @@ class Gas:
         return x / ti.max(x + y, 1e-30)
 
     @ti.func
+    def sqrt_ratio(self, a, b):
+        """sqrt(a / b) as an f32 factor for energy rescales (w *= sqrt(E1/E0)).  Default: f32
+        (the original; with the GPU's fast math the rescaled energy is 2e-8 low on
+        average).  exact_rounding: the ratio and root in f64, rounded once."""
+        r = ti.cast(0.0, ti.f32)
+        if ti.static(self.exact_rounding):
+            r = ti.cast(ti.sqrt(ti.cast(a, ti.f64) / ti.cast(b, ti.f64)), ti.f32)
+        else:
+            r = ti.sqrt(a / b)
+        return r
+
+    @ti.func
     def iso(self):
-        cz = 2.0 * ti.random(ti.f32) - 1.0; ph = 6.2831853 * ti.random(ti.f32)
-        s = ti.sqrt(ti.max(0.0, 1.0 - cz * cz))
-        return ti.Vector([s * ti.cos(ph), s * ti.sin(ph), cz])
+        """random unit vector.  Default (the original): built in f32; with the GPU's fast
+        sin/cos its squared length averages 1 - 9.8e-8, so every w = |w| iso() loses that
+        fraction of the energy (2 Dec night: the kinetic-pressure collisions alone lost
+        ~1.3e37 erg/yr this way in be_500k_sph2).  exact_rounding (--exact-rounding on): built in f64 and
+        rounded per component: mean squared length 1 +- 1e-11."""
+        if ti.static(self.exact_rounding):
+            cz = 2.0 * ti.random(ti.f64) - 1.0; ph = 6.283185307179586 * ti.random(ti.f64)
+            s = ti.sqrt(ti.max(0.0, 1.0 - cz * cz))
+            return ti.Vector([ti.cast(s * ti.cos(ph), ti.f32), ti.cast(s * ti.sin(ph), ti.f32), ti.cast(cz, ti.f32)])
+        else:
+            cz = 2.0 * ti.random(ti.f32) - 1.0; ph = 6.2831853 * ti.random(ti.f32)
+            s = ti.sqrt(ti.max(0.0, 1.0 - cz * cz))
+            return ti.Vector([s * ti.cos(ph), s * ti.sin(ph), cz])
 
     # --------------------------------------------------------------- chemistry
     @ti.func
@@ -293,6 +317,9 @@ class Gas:
                 wi = 0.5; wj = 0.5
                 vi_old = self.v[i]; vj_old = self.v[j]
                 ei_old = self.e[i]; ej_old = self.e[j]
+                E0p = ti.cast(0.0, ti.f64)
+                if ti.static(self.exact_rounding):
+                    E0p = self.pair_energy64(i, j)
                 f2i_old = self.f2[i]; fii_old = self.fi[i]; f2j_old = self.f2[j]; fij_old = self.fi[j]
                 ui = self.npg(self.f2[i], self.fi[i]); uj = self.npg(self.f2[j], self.fi[j])   # 1/mu
                 vi = self.v[i]; vj = self.v[j]
@@ -410,6 +437,40 @@ class Gas:
                         self.v[i] = Vc + (vi - Vc) * sc; self.v[j] = Vc + (vj - Vc) * sc
                     else:
                         self.e[i] += dE / (mi + mj); self.e[j] += dE / (mi + mj)
+                if ti.static(self.exact_rounding):
+                    self.pair_energy_guard(i, j, E0p)
+
+    @ti.func
+    def pair_energy64(self, i, j):
+        """kinetic + internal + chemical energy of particles i, j in f64 [M_sun (km/s)^2]"""
+        s = ti.cast(0.0, ti.f64)
+        for q in ti.static(range(2)):
+            p = i if q == 0 else j
+            m = ti.cast(self.m[p], ti.f64); v = self.v[p]
+            f2 = ti.cast(self.f2[p], ti.f64); fi = ti.cast(self.fi[p], ti.f64)
+            vx = ti.cast(v[0], ti.f64); vy = ti.cast(v[1], ti.f64); vz = ti.cast(v[2], ti.f64)
+            s += m * (0.5 * (vx * vx + vy * vy + vz * vz) + ti.cast(self.e[p], ti.f64)
+                      + ti.cast(self.eD, ti.f64) * (1.0 - f2 - fi) + ti.cast(self.eD + self.eI, ti.f64) * fi)
+        return s
+
+    @ti.func
+    def pair_energy_guard(self, i, j, E0):
+        """--exact-rounding: a pair collision conserves the pair's energy exactly by design;
+        what f32 rounding (fast division, square roots) lost or gained is returned to the
+        pair's relative motion in f64 (momentum unchanged) and summed in coll_fix"""
+        d = E0 - self.pair_energy64(i, j)
+        if d != 0:
+            mi = ti.cast(self.m[i], ti.f64); mj = ti.cast(self.m[j], ti.f64)
+            vi = ti.Vector([ti.cast(self.v[i][k], ti.f64) for k in ti.static(range(3))])
+            vj = ti.Vector([ti.cast(self.v[j][k], ti.f64) for k in ti.static(range(3))])
+            Vc = (mi * vi + mj * vj) / (mi + mj)
+            Erl = 0.5 * (mi * (vi - Vc).dot(vi - Vc) + mj * (vj - Vc).dot(vj - Vc))
+            if Erl > 0 and Erl + d > 0:
+                sc = ti.sqrt(1.0 + d / Erl)
+                vi = Vc + (vi - Vc) * sc; vj = Vc + (vj - Vc) * sc
+                self.v[i] = ti.Vector([ti.cast(vi[k], ti.f32) for k in ti.static(range(3))])
+                self.v[j] = ti.Vector([ti.cast(vj[k], ti.f32) for k in ti.static(range(3))])
+                ti.atomic_add(self.coll_fix[0], d); ti.atomic_add(self.coll_fix[1], ti.abs(d))
 
     @ti.func
     def merge_rest(self, p, mc, mp, v_old, e_old, f2_old, fi_old):
