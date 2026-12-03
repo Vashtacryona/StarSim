@@ -16,13 +16,21 @@ both grids, clouds kept whole (one ghost layer) - every particle counted exactly
 a level's own particles are deposited as shell (leaf = level) + inner (leaf > level),
 so the child gets outside + shell without any subtraction.
 
+--grav-levels sum (grav_sum = True, experimental, 3 Dec): no potential is handed from
+parent to child.  Each level k solves phs_k (particles of leaf exactly k) and phb_k (all
+particles in box k), both on cells -2..N+1.  A particle of leaf L feels the sum over k < L
+of phs_k plus phb_L, each CIC-read on its own grid: every pair of particles interacts
+through one grid, with the same stencil both ways (forces reciprocal, one pair energy).
+The nested scheme above is not reciprocal across a level boundary (tools/t_gpair.py:
+1-20% force asymmetry), which is the Etot drift of the first-core runs.
+
 Radiation: levels are solved coarse to fine; a child takes its boundary values
 from its parent and its solution is averaged back onto the parent.
 """
 import os
 import numpy as np
 import taichi as ti
-from .grid import Mesh, fft_conv, fft_conv_x, _cp, KMS2
+from .grid import Mesh, fft_conv, fft_conv_x, fft_conv_g, _cp, KMS2
 from .constants import c, AU, yr, M_sun, G, k_B, m_H
 
 try:
@@ -80,6 +88,9 @@ class Hierarchy:
         self.kp_rho_on, self.kp_rho_off, self.kp_relax = 1e-13, 3e-14, 3.0
         self.kp_scheme, self.kp_nmin = 0, 8.0     # 1: trusted-cell / isotropic mesh pressure (--kp-mesh 1)        # True: Courant step from the gas (cell bulk speed + sound speed)   # True: the packed all-levels solver (radpack.py, --fast-radiation)
         self.grav_split = False   # --grav-split particle: inside mass of a box split by particle
+        self.grav_sum = bool(getattr(gas, 'grav_sum', False))   # --grav-levels sum (set on gas before this)
+        if self.grav_sum and getattr(gas, 'ag', None) is None:
+            gas.ag = ti.Vector.field(3, ti.f32, gas.n_max)       # summed acceleration per particle
         self.grav_cap = 64        # longest interval (in steps) between potential updates of a level
         self.levels = [Mesh(gas, N=N, L=L, center=(0, 0, 0), level=0, parent=None, **self.mesh_kw)]
         self.offsets = [None]                          # parent-cell offset of each child's corner
@@ -204,6 +215,7 @@ class Hierarchy:
         N = self.N
         nl = len(self.levels)
         split = bool(getattr(self, "grav_split", False))
+        gsum = self.grav_sum
         if not hasattr(self, "_phi_np"):
             self._phi_np, self._ext = {}, {}
         if not hasattr(self, "_outer"):
@@ -217,6 +229,16 @@ class Hierarchy:
                 due = step is None or k not in self._phi_np or parent_updated or step % interval == 0
             if not due:
                 parent_updated = False
+                continue
+            if gsum:
+                child = k + 1 < nl
+                gg = l.green_g()
+                sh = fft_conv_g(l.rho_set(k, k) if child else l.rho_set(k), gg, N)
+                bx = sh + fft_conv_g(l.rho_set(k + 1), gg, N) if child else sh
+                l.phs.from_numpy(sh.astype(np.float32)); l.phb.from_numpy(bx.astype(np.float32))
+                l.phi.from_numpy(bx[2:N + 2, 2:N + 2, 2:N + 2].astype(np.float32))   # for other users of phi
+                self._phi_np[k] = None
+                parent_updated = True
                 continue
             if split:
                 # this level's own particles in two disjoint parts: the shell (leaf exactly
@@ -252,10 +274,19 @@ class Hierarchy:
                     phi = self._ext[k] + phi_in
             self._phi_np[k] = phi
             l.phi.from_numpy(phi.astype(np.float32))
-            l.grad()
+            if l.acc is not None:
+                l.grad()
             parent_updated = True
 
+    def grav_gather(self):
+        """--grav-levels sum: per-particle acceleration (gas.ag) at the current positions, from
+        all levels' fields; call before kicks.  No-op otherwise."""
+        if self.grav_sum:
+            for k, l in enumerate(self.levels):
+                l.grav_gather(1 if k == 0 else 0)
+
     def kick(self, dt):
+        self.grav_gather()
         for l in self.levels:
             l.kick(dt)
 
@@ -667,6 +698,8 @@ class Hierarchy:
         return sum(l.radiation_energy(thin=(l.level < self.k_thick)) for l in self.levels)
 
     def potential_energy(self):
+        if self.grav_sum:
+            return sum(l.potential_energy_sum() for l in self.levels) * M_sun * (AU / yr) ** 2
         return sum(l.potential_energy() for l in self.levels) * M_sun * (AU / yr) ** 2
 
     def peak(self):

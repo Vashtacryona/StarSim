@@ -12,7 +12,10 @@
 #     boundary; three step sizes (a step-size error falls ~dt^2, a per-crossing error not).
 #     Control: the same with the root level only.
 #   env CKPT_RUN, CKPT_FILE, STARSIM_ARCH=cuda, NT (targets per bin, 200), T (path yr, 0.4),
-#       PARTS (C, D; default CD), GRAV_SPLIT=1 (--grav-split particle)
+#       PARTS (C, D; default CD), GRAV_SPLIT=1 (--grav-split particle), GRAV_LEVELS=sum,
+#       FORCE=grad: prototype force = exact gradient of the booked energy term on the particle's
+#       leaf level, -grad(phi_CIC) + m grad(phi_self)/2, computed here in numpy from l.phi (the
+#       code's force is the centred difference of phi, CIC-interpolated)
 #   python tools\t_gravb.py
 import os as _o, sys as _s
 _s.path.insert(0, _o.path.dirname(_o.path.dirname(_o.path.abspath(__file__))))
@@ -25,11 +28,13 @@ from starsim.constants import M_sun, AU, yr
 
 run = _o.environ.get('CKPT_RUN', 'runs/be_500k_sph2_keep')
 cfg = json.load(open(_o.path.join(run, 'config.json'))); cfg.update(arch=ARCH, profile=False)
+if _o.environ.get('GRAV_LEVELS', 'nested') != 'nested':  # env GRAV_LEVELS=sum / sum-gradient
+    cfg['grav_levels'] = _o.environ['GRAV_LEVELS']
 ck = _o.environ.get('CKPT_FILE') or sorted(glob.glob(_o.path.join(run, 'checkpoints', 'ckpt_*.npz')))[-1]
 print("checkpoint", ck, flush=True)
 sim = Simulation(cfg, state=dict(np.load(ck))); H = sim.H; g = sim.gas
 H.grav_split = _o.environ.get('GRAV_SPLIT', '0') == '1'      # env GRAV_SPLIT=1: --grav-split particle
-print('gravity split by particle:', H.grav_split, flush=True)
+print('gravity split by particle:', H.grav_split, ' levels summed:', H.grav_sum, flush=True)
 G = float(CodeUnits.G); EU = M_sun * (AU / yr) ** 2          # code energy unit -> erg
 n = g.n[None]; N = H.N
 X0 = g.x.to_numpy(); st = g.get_state(); m = st['m'].astype(np.float64); v = st['v'].astype(np.float64)
@@ -58,14 +63,45 @@ def cic(F, lo, dx, x):
     return a
 
 
+FORCE = _o.environ.get('FORCE', 'cd')
+print('force:', FORCE, flush=True)
+_ODIFF = {}
+for _o1 in np.ndindex(2, 2, 2):
+    for _o2 in np.ndindex(2, 2, 2):
+        _r = np.linalg.norm(np.subtract(_o1, _o2)); _ODIFF[(_o1, _o2)] = -G / (_r if _r > 0 else 0.5)
+
+
+def cic_grad(phi, lo, dx, x, mm):
+    """-d/dx of [phi_CIC(x) - mm phi_self(x)/2]: the exact force of the booked energy term"""
+    u = (x - lo) / dx - 0.5; b = np.floor(u).astype(np.int64); fr = u - b
+    W = {}; dW = {}
+    for o in np.ndindex(2, 2, 2):
+        oa = np.array(o); f1 = np.where(oa == 1, fr, 1 - fr); s1 = np.where(oa == 1, 1.0, -1.0) / dx
+        W[o] = np.prod(f1, axis=1)
+        dW[o] = np.stack([s1[k] * np.prod(np.delete(f1, k, axis=1), axis=1) for k in range(3)], axis=1)
+    a = np.zeros((len(x), 3))
+    for o in np.ndindex(2, 2, 2):
+        c = np.clip(b + np.array(o), 0, N - 1)
+        ws = sum(W[o2] * _ODIFF[(o, o2)] for o2 in np.ndindex(2, 2, 2)) / dx     # sum_o' w_o' g(o-o')
+        a += -dW[o] * phi[c[:, 0], c[:, 1], c[:, 2]][:, None] + dW[o] * (mm * ws)[:, None]
+    return a
+
+
 def solve():
     """deposit + full gravity; per-particle leaf-level acceleration [AU/yr^2], Egrav [erg]"""
     H.deposit(stats=False); H.gravity()
     xs = g.x.to_numpy()[:n].astype(np.float64); lv = g.lev_leaf.to_numpy()[:n]
+    if H.grav_sum:                              # the kernel's summed acceleration
+        H.grav_gather(); a = g.ag.to_numpy()[:n].astype(np.float64); a[~alive] = 0.0
+        return a, lv, H.potential_energy(), None
     a = np.zeros((n, 3)); accs = [l.acc.to_numpy().astype(np.float64) for l in H.levels]
     for k, l in enumerate(H.levels):
         s = (lv == k) & alive
-        a[s] = cic(accs[k], l.lo_f.to_numpy().astype(np.float64), l.dx, xs[s])
+        lo = l.lo_f.to_numpy().astype(np.float64)
+        if FORCE == 'grad':
+            a[s] = cic_grad(l.phi.to_numpy().astype(np.float64), lo, l.dx, xs[s], m[s])
+        else:
+            a[s] = cic(accs[k], lo, l.dx, xs[s])
     return a, lv, H.potential_energy(), accs
 
 
@@ -147,20 +183,21 @@ for (name, b), s in groups.items():
     rerr = ((am - ar) * rh).sum(1) / np.linalg.norm(ar, axis=1)
     print(f"   {name:38s} {b[0]:3g}-{b[1]:<4g} {len(s):5d}   {np.median(err):.3f}     {np.percentile(err, 90):.3f}    {rerr.mean():+.4f}")
 
-print("\n   force jump on entering a finer box: |a(child level) - a(parent level)| / |a| at the same point")
-print("   level  depth inside child [child cells]   n    median   90%")
-for k in range(4, len(H.levels)):
-    s = idx[lv0[idx] == k]
-    if len(s) == 0:
-        continue
-    dd = d_edge(x0[s], k)
-    for b in [(0, 1), (1, 2), (2, 4), (8, 1e9)]:
-        ss = s[(dd >= b[0]) & (dd < b[1])]
-        if len(ss) < 5:
+if accs is not None:
+    print("\n   force jump on entering a finer box: |a(child level) - a(parent level)| / |a| at the same point")
+    print("   level  depth inside child [child cells]   n    median   90%")
+    for k in range(4, len(H.levels)):
+        s = idx[lv0[idx] == k]
+        if len(s) == 0:
             continue
-        ac = a0[ss]; ap = cic(accs[k - 1], gm[k - 1][0], gm[k - 1][1], x0[ss])
-        j = np.linalg.norm(ac - ap, axis=1) / np.linalg.norm(ac, axis=1)
-        print(f"   {k:5d}  {b[0]:3g}-{b[1]:<4g}                          {len(ss):6d}  {np.median(j):.3f}  {np.percentile(j, 90):.3f}")
+        dd = d_edge(x0[s], k)
+        for b in [(0, 1), (1, 2), (2, 4), (8, 1e9)]:
+            ss = s[(dd >= b[0]) & (dd < b[1])]
+            if len(ss) < 5:
+                continue
+            ac = a0[ss]; ap = cic(accs[k - 1], gm[k - 1][0], gm[k - 1][1], x0[ss])
+            j = np.linalg.norm(ac - ap, axis=1) / np.linalg.norm(ac, axis=1)
+            print(f"   {k:5d}  {b[0]:3g}-{b[1]:<4g}                          {len(ss):6d}  {np.median(j):.3f}  {np.percentile(j, 90):.3f}")
 
 # ---------------------------------------------------------------- C. energy consistency
 Tpath = float(_o.environ.get('T', '0.4'))

@@ -4,6 +4,68 @@ What changed, why, and how it was checked.  Newest first.  Status: **default** (
 every run), **opt-in** (needs a flag), **test only**.  Details and numbers are in
 NEXT_STEPS.md under the same dates; the owner's requirements are in PRINCIPLES.md.
 
+## 3 Dec 2026 (afternoon) - `--grav-levels sum|sum-gradient` (opt-in, not recommended)
+
+* What: gravity summed over levels: each level keeps the potential of its own leaf
+  particles (phs) and of its whole box (phb) on ghost-layered grids; a particle on leaf L
+  reads sum_{k<L} phs_k + phb_L.  `sum`: centred-difference force (reciprocal);
+  `sum-gradient`: exact gradient of the CIC-read potential.  Flag `--grav-levels`
+  (default nested; switchable on resume with the Egrav change booked).  grid.py
+  (fft_conv_g, green_g, grav_gather, potential_energy_sum, grav_acc), hierarchy.py,
+  run.py; tests t_gpair/t_gravb/t_core take GRAV_LEVELS; t_core prints momentum.
+* Why: the pair test had shown non-reciprocal coupling across level boundaries and it was
+  thought to cause the Etot drift.
+* Check (GPU): pairs reciprocal to 1e-7 (nested: up to 21%).  But 10 big steps from ckpt
+  31371: sum drifts as nested (-6.5e37 vs -6.3e37 erg/yr), same T_c/rho_c; sum-gradient
+  has no gravity error (+5e35 erg/yr) but 2.8x the gravity work and a core compressing
+  ~6x faster.  So the earlier conclusion (level coupling causes the drift) was wrong; it is
+  the single-level stencil.  Numbers: NEXT_STEPS "Sum-over-levels gravity implemented and
+  tested".
+* Status: opt-in, test only, not recommended.  Default unchanged.
+
+## 3 Dec 2026 (afternoon) - requirements.txt and SETUP.md (setup on a new computer)
+
+* What: requirements.txt pins the tested package versions (taichi 1.7.4, numpy 2.5.5,
+  scipy 1.18.1, matplotlib 3.11.2, cupy-cuda12x[ctk] 14.2.0); SETUP.md gives step-by-step
+  setup on a new Windows computer, checks and troubleshooting.  README step 3 now uses
+  `pip install -r requirements.txt`; README says Python 3.12 (Taichi 1.7.4 has no 3.13
+  packages).
+* Why: the owner asked whether copying the folder is enough.  It is not: `.venv` points
+  at the Python installation it was built from (pyvenv.cfg `home = ...\Python312`), so
+  Python must be installed and the venv rebuilt on the new machine.
+* Check: fresh venv from `py -3.12` + `pip install -r requirements.txt` resolved exactly
+  the versions of the working .venv; all starsim modules import; `starsim.eoslab --arch
+  cpu --n 5000` ran to the end (3 min); on the GPU Taichi started on arch=cuda, the CuPy
+  FFT ran and starsim.grid uses GPU FFTs.  Not checked on a second physical computer.
+* Status: docs/packaging only, no code change.
+
+## 3 Dec 2026 (late morning) - gravity pair-symmetry test (tools/t_gpair.py)
+
+* What: new test tools/t_gpair.py: force and potential of particle A at B vs B at A,
+  through the full nested solve, for pairs on one level and across a level boundary.
+* Why: to confirm that the Etot drift is non-reciprocal coupling between levels.
+* Check (GPU, ckpt 33146, run stopped): same-level pairs reciprocal to 1e-6; across a
+  boundary the force asymmetry is 13-21% at 1-2 coarse cells, 6-8% at 2-4, 1-2% at 4-8;
+  --grav-split particle halves the potential asymmetry but not the force asymmetry.
+  Confirmed.  Fix proposed in NEXT_STEPS ("Gravity pair-symmetry test"), not implemented.
+* Status: test only; starsim/ unchanged.
+
+## 3 Dec 2026 (morning) - exact-gradient gravity force tried, rejected
+
+* What: tools/t_gravb.py gets env FORCE=grad, a numpy prototype of the force as the
+  exact gradient of the booked energy term (-grad phi_CIC + m grad phi_self / 2).  A code
+  version (--grav-force gradient, Mesh.grav_acc) was written in a separate worktree,
+  never in starsim/, and discarded.
+* Why: the Etot drift is the mesh force not matching the booked Egrav (~1%); the
+  hypothesis was the single-level stencil.
+* Check (CPU, ckpt 33146): one-level mismatch -6.0e-3 -> +6.5e-3 (sign flips, size
+  stays), force vs direct sum 0.4% -> 1.0% median, 64% in a box's outer cell, net force
+  2.8e-6 -> 1.9e-4.  Worse on every measure.  The earlier explanation (stencil) was wrong;
+  the likely cause is asymmetric coupling between levels (NEXT_STEPS "Gravity:
+  exact-gradient force tried and rejected").  Also found: t_gravb's "root only" control is
+  not valid (lev_leaf not reset).
+* Status: nothing changed in starsim/.  Gravity fix not done; options in NEXT_STEPS.
+
 ## 3 Dec 2026 (early morning) - run crash (GPU memory); packed radiation sized to the thick levels; gravity error located
 
 * **Run crash, 01:15 and 01:40**: CUDA_ERROR_OUT_OF_MEMORY in add_level (Mesh fields of

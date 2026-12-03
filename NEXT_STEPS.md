@@ -748,3 +748,138 @@ Not worth chasing: radiation (-1.1e36 erg/yr), escapes (bookkeeping), DSMC remai
   integral.  Worth doing before the second collapse (1% of ~1e45 erg is ~1-2% of the
   H2 dissociation budget there), not urgent in the first core.
 
+
+## Gravity: exact-gradient force tried and rejected (3 Dec morning)
+
+* Hypothesis: the ~1% mismatch is the single-level stencil (force = centred difference of
+  phi, CIC-interpolated; booked term = 1/2 m (phi_CIC - m phi_self), whose exact gradient
+  is a different stencil).  Support: leaf-11 core particles >= 2 cells from any face show
+  ~1% too (t_gravb_31371_D).
+* Test: tools/t_gravb.py FORCE=grad (numpy prototype of -grad(phi_CIC) + m grad(phi_self)/2),
+  CPU, ckpt 33146 -> runs\be_500k_sph2_keep\t_gravb_33146_grad_cpu.txt:
+
+  | subset, K = 10/20/40  | centred (default) | exact gradient |
+  |-----------------------|-------------------|----------------|
+  | all                   | -8.9e-3           | +3.3e-3 .. +3.5e-3 |
+  | stay on one level     | -6.0e-3           | +6.5e-3        |
+  | cross a boundary      | -0.90 (of their small dEgrav) | -0.93 |
+  | force vs direct sum, 2-8 cells from edge | 0.4% median | 1.0-1.1% |
+  | ditto, outer cell of the box | 1.3% | 64% (stencil clamped at the face) |
+  | net force, all        | 2.8e-6            | 1.9e-4         |
+
+  Result: the one-level mismatch changes sign but keeps its size, and the force is less
+  accurate and no longer momentum-conserving.  The hypothesis is wrong: the booked Egrav
+  is not the potential of the per-particle own-term gradient because the interactions
+  between levels are not symmetric.  A leaf-k particle sees a leaf-(k+1) particle through
+  level k's G directly; the leaf-(k+1) particle sees it through level k's G, trilinearly
+  interpolated to the child cells (_interp_child), then CIC.  Only for a symmetric
+  interaction is dE/dx_i = m_i grad phi(x_i).  The prototype (kernel Mesh.grav_acc,
+  --grav-force gradient) was written but not merged; the branch was deleted.
+* The t_gravb "control root only" is not a valid control: H.levels is cut to the root
+  but lev_leaf is not reset, so the moving particles (mostly leaf > 0) contribute no
+  work and no Egrav term; the control only sees the leaf-0 particles' response.
+* What would fix it (owner to choose):
+  1. Symmetric coupling between levels: a particle's interaction with every other
+     particle goes through the same kernel both ways, e.g. the coarse-to-fine boundary
+     potential evaluated with the same CIC operator as the deposit (no extra trilinear
+     step), or the fine level's mass deposited onto the parent at full resolution of the
+     shared cells.  Needs a test first: pairwise G_ij vs G_ji for particles on
+     neighbouring levels (cheap, two particles), to confirm the asymmetry is the size
+     needed (~1%).
+  2. Higher-order mesh (TSC + 4-point gradient): smaller error of every kind, same structure;
+     does not make it exact.
+  3. Book Egrav as the accumulated gravity work (already computed: kp_Rp[4]).  Etot would
+     then not show this error, but the force field is still ~1% non-conservative: hides
+     the error, does not fix it.  Not recommended on its own.
+
+## Gravity pair-symmetry test: cause confirmed (3 Dec, GPU, run stopped)
+
+tools/t_gpair.py at ckpt 33146: one source particle, everything else massless, full nested
+solve, field read at a probe on its own leaf level exactly as the kick / potential_energy
+read it; then swapped.  30 pairs per bin, levels 6-10 and their children.
+Files: runs\be_500k_sph2_keep\t_gpair_33146.txt, t_gpair_33146_split.txt.
+
+| pairs (medians over levels 6-10) | r [cells] | force asym. |a_AB+a_BA|/|a| | potential asym. |
+|---|---|---|---|
+| same level                        | 1-8       | 1-3e-6 (f32 round-off)       | 2-9e-7 |
+| across k / k+1, default split     | 1-2       | 0.13-0.21                    | 0.03-0.10 |
+|                                   | 2-4       | 0.06-0.08                    | ~1e-2 |
+|                                   | 4-8       | 0.013-0.022                  | ~1e-3 |
+| across, --grav-split particle     | 1-2       | 0.12-0.18                    | 0.01-0.025 |
+|                                   | 2-4       | 0.06-0.07                    | 5e-3 |
+|                                   | 4-8       | 0.012-0.018                  | ~1e-3 |
+
+Same-level pairs have 90% tails up to ~0.2 too: pairs near a finer box, where part of a
+cloud overhangs the face.  The particle split halves the potential asymmetry (and its
+tails) but not the force asymmetry, which comes from the different interpolation paths:
+a fine particle reads the coarse potential through trilinear-to-child-cells + fine CIC;
+the coarse particle reads the fine one through its coarse deposit + coarse CIC.
+Conclusion: the Etot drift is the non-reciprocal coupling between levels.
+
+Proposed fix (not implemented): "sum over levels".  A particle of leaf level L reads
+  phi = sum_{k<L} CIC_k[phi_shell_k](x) + CIC_L[phi_box_L](x),
+  phi_shell_k = potential on level k of the particles of leaf exactly k,
+  phi_box_L   = potential on level L of all particles inside box L,
+and the force is the same sum of each level's centred-difference field, CIC-read at the
+particle's position.  Every pair then interacts through one grid and the same stencil both
+ways (CIC read = transpose of CIC deposit; centred difference antisymmetric): forces
+reciprocal, momentum exact, the pair energy single-valued.  Remaining: the same-level
+stencil error (centred difference vs gradient of CIC phi) and the jump when a particle
+changes leaf level.  Cost: one more potential + acceleration per level (~4 MB per level at
+N = 64, ~50 MB at 13 levels), L CIC reads per particle per kick (13 x 8 instead of 8), no
+extra FFTs (the split path already solves shell and box separately).  Builds on
+--grav-split particle (the shell/box split by particle) and needs ghost layers so clouds
+overhanging a box face are read the same way they are deposited.
+
+## Sum-over-levels gravity implemented and tested: drift NOT fixed (3 Dec afternoon, GPU)
+
+Implemented as `--grav-levels sum|sum-gradient` (opt-in, default `nested`; can be switched
+on at resume, the Egrav difference is booked; sum -> nested on resume is refused).  Each
+level k keeps phs_k (potential of the particles whose leaf is exactly k) and phb_k (all
+particles in box k) on (N+4)^3 grids with two ghost layers (isolated FFT, period 2N+8);
+a particle on leaf L reads sum_{k<L} phs_k + phb_L, each CIC on its own grid.
+  sum           force = centred difference of each field, CIC-read (reciprocal, momentum exact)
+  sum-gradient  force = exact gradient of the CIC-read potential + own-level self term
+                (energy-consistent, not exactly momentum-conserving)
+
+Pair test (t_gpair GRAV_LEVELS=sum, ckpt 33146): force asymmetry 1.4-6e-7, potential
+asymmetry ~5e-7 for ALL pair types (nested: 13-21% across a boundary at 1-2 cells).
+Kernel vs numpy check: median 7.7e-7.  So the reciprocity fix works as designed.
+
+t_gravb C (ckpt 33146), work of the mesh force vs change of booked Egrav:
+  nested        all -8.9e-3   one-level -6.0e-3   net force 2.8e-6   force vs direct 0.4%
+  sum           all -1.30e-2  one-level -1.30e-2  net force 5.9e-8   force vs direct 0.4-0.7%
+  sum-gradient  all -3e-5     one-level -3e-5     net force 1.9e-4   force vs direct ~1%
+
+t_core 10 big steps from ckpt 31371 (SPH_NLIST=1 FASTRAD=1 RADRTOL=1e-4 EXACTROUND=0;
+files t_core_31371_{nested10,sum,sumgrad}.txt in runs\be_500k_sph2_keep), over ~5.7 yr:
+                 gravity error   rest          gravity work/step  T_c          rho_c
+  nested        -6.34e37 erg/yr  -4.89e37     3.6 -> 5.7e39      899 -> 909   1.907 -> 1.941e-9
+  sum           -6.55e37 erg/yr  -4.27e37     3.6 -> 5.5e39      899 -> 909   1.907 -> 1.942e-9
+  sum-gradient  +5.4e35  erg/yr  -3.85e37     1.0 -> 1.5e40      917 -> 953   1.997 -> 2.180e-9
+Momentum |sum m v|/sum m|v| ~1.2-1.3e-3 in all three; core centre of mass drifts
+~0.003 AU/yr in all three (so neither is set by the level coupling).
+
+Conclusions
+* Correction of the 3 Dec "cause confirmed" note: the pair asymmetry across level
+  boundaries is real, but it is NOT what drives the Etot drift.  Making every pair exactly
+  reciprocal (sum) leaves the drift unchanged (-6.5e37 vs -6.3e37 erg/yr) and the dynamics
+  identical to nested.  The drift is the single-level mismatch between a centred-difference
+  force and the gradient of the CIC-read potential (t_gravb: sum is -1.3e-2 on one level).
+* sum-gradient removes the gravity error (~1e-4 of the gravity work) but is dynamically
+  wrong: gravity work per step is 2.8x nested's from the first step, kinetic energy grows
+  4-7x faster, and the core compresses ~6x faster (T_c +36 K vs +10 K).  The exact gradient
+  of a trilinear CIC read jumps at every cell face; the likely explanation is that this
+  force noise pumps energy into particle motions (energy-conserving numerical heating /
+  relaxation), with ~1% stronger mean inward pull in the core.  Not verified further.
+* Neither mode is recommended.  Both stay as opt-in test options (code complete and tested).
+  The nested default stays; the ~1% gravity error per step is now understood to be the
+  stencil, not the level coupling.
+
+Options left for the drift (none tried):
+  (a) a smoother assignment (TSC deposit/read): the gradient of a TSC-read potential is
+      continuous, so a gradient force would not have the face jumps; costs 27 instead of 8
+      cells per particle;
+  (b) keep the centred force and book Egrav consistently with it, i.e. measure the energy
+      error as accepted numerics and stop chasing it (it is ~2e-3 |Egrav| over the run);
+  (c) a 4th-order difference stencil (smaller mismatch, not zero).

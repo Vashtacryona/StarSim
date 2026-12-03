@@ -30,7 +30,7 @@ MHD, sink particles and the accelerated fusion clock are the next stages.
 
 ## Setting up on Windows (GTX 1050)
 
-1. **Python**: install Python **3.11 or 3.12 (64-bit)** from python.org. Tick
+1. **Python**: install Python **3.12 (64-bit)** (3.11 may work; 3.13+ does not, Taichi 1.7.4 has no packages for it) from python.org. Tick
    "Add python.exe to PATH" in the installer.
 2. **NVIDIA driver**: update to a recent driver (GeForce Experience or nvidia.com).
    Taichi brings its own CUDA runtime; you do not need the CUDA toolkit.
@@ -40,8 +40,11 @@ MHD, sink particles and the accelerated fusion clock are the next stages.
    py -m venv .venv
    .venv\Scripts\activate
    python -m pip install --upgrade pip
-   python -m pip install taichi numpy scipy matplotlib "cupy-cuda12x[ctk]"
+   python -m pip install -r requirements.txt
    ```
+   (`requirements.txt` pins the tested versions; full steps, checks and
+   troubleshooting, including moving to another computer, are in SETUP.md.
+   A `.venv` folder cannot be copied between computers.)
    Run `.venv\Scripts\activate` in every new window before using StarSim (the
    prompt then starts with `(.venv)`).  In PowerShell, allow it once with
    `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.

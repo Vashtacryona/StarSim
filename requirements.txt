@@ -1,0 +1,18 @@
+# StarSim Python packages, pinned to the versions it was developed and tested with
+# (3 Dec 2026, Windows 11, Python 3.12.1, GTX 1050).  Setup steps: SETUP.md.
+#
+#   py -3.12 -m venv .venv
+#   .venv\Scripts\python -m pip install --upgrade pip
+#   .venv\Scripts\python -m pip install -r requirements.txt
+#
+# pip fetches the remaining dependencies itself (contourpy, pillow, rich, ...).
+
+taichi==1.7.4            # GPU kernels (brings its own CUDA runtime); supports Python 3.9-3.12 only
+numpy==2.5.5
+scipy==1.18.1            # CPU FFTs when cupy is missing
+matplotlib==3.11.2       # starsim.plot_run, starsim.eoslab, some tools/
+
+# Gravity FFTs on the GPU.  [ctk] installs the CUDA libraries it needs (cuFFT, ...)
+# as pip packages, so no CUDA toolkit install is needed.  Optional: without it the
+# FFTs run on the CPU (much slower).  Needs an NVIDIA driver for CUDA 12.
+cupy-cuda12x[ctk]==14.2.0

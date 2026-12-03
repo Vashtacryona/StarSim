@@ -81,6 +81,22 @@ def fft_conv_x(rhox, green, N):
     return np.fft.irfftn(np.fft.rfftn(pad) * green, s=pad.shape)[:N, :N, :N]
 
 
+def fft_conv_g(rhox, green, N):
+    """--grav-levels sum: potential on (N+4)^3 cells -2..N+1 (index = cell + 2) of an (N+2)^3
+    mass grid on cells -1..N (index = cell + 1), with a (2N+8)-periodic Green function
+    (Mesh.green_g).  Separations reach N+2 < (2N+8)/2: isolated, and every cell a CIC read
+    or a centred difference at a particle inside the box touches is a true potential value
+    (ghost cells included), so reads are the exact transpose of deposits."""
+    P = 2 * N + 8
+    pad = np.zeros((P,) * 3, np.float32); pad[1:N + 3, 1:N + 3, 1:N + 3] = rhox
+    if _cp is not None:
+        pg = _cp.asarray(pad)
+        return _cp.asnumpy(_cp.fft.irfftn(_cp.fft.rfftn(pg) * green, s=pad.shape)[:N + 4, :N + 4, :N + 4])
+    if _sfft is not None:
+        return _sfft.irfftn(_sfft.rfftn(pad, workers=-1) * green, s=pad.shape, workers=-1)[:N + 4, :N + 4, :N + 4]
+    return np.fft.irfftn(np.fft.rfftn(pad) * green, s=pad.shape)[:N + 4, :N + 4, :N + 4]
+
+
 @ti.data_oriented
 class Mesh:
     def __init__(self, gas, N=64, L=2.0e4, center=(0.0, 0.0, 0.0), level=0, parent=None,
@@ -137,7 +153,15 @@ class Mesh:
         # gravity
         self.rhoc = ti.field(ti.f32, sh)          # CIC density [M_sun/AU^3]
         self.phi = ti.field(ti.f32, sh)
-        self.acc = ti.Vector.field(3, ti.f32, sh)
+        if getattr(gas, 'grav_sum', False):
+            # --grav-levels sum: potentials with two ghost layers (cells -2..N+1): phb of all
+            # particles in this box (read by this level's leaf particles), phs of the
+            # particles whose leaf is exactly this level (read by all finer particles)
+            self.acc = None
+            self.phb = ti.field(ti.f32, (N + 4,) * 3)
+            self.phs = ti.field(ti.f32, (N + 4,) * 3)
+        else:
+            self.acc = ti.Vector.field(3, ti.f32, sh)
         self.red = ti.field(ti.f32, 6)              # reductions: rho_max, T_max, v2_max, T@peak, Td@peak, peak cell
         self.reds = ti.field(ti.f32, 4)             # block-smoothed peak: rho, T, Td, mass
         # kinetic-pressure mode: CIC sums of mass, momentum and second moments of all
@@ -1325,6 +1349,110 @@ class Mesh:
             self._green = fft_green(-CodeUnits.G / r * self.dx**3)
         return self._green
 
+    def green_g(self):
+        """Green function for fft_conv_g (period 2N+8; self cell softened as in green())"""
+        if getattr(self, '_green_g', None) is None:
+            P = 2 * self.N + 8
+            i = np.fft.fftfreq(P, 1.0 / P)
+            X, Yy, Zz = np.meshgrid(i, i, i, indexing="ij")
+            r = np.sqrt(X**2 + Yy**2 + Zz**2) * self.dx
+            r[0, 0, 0] = 0.5 * self.dx
+            self._green_g = fft_green(-CodeUnits.G / r * self.dx**3)
+        return self._green_g
+
+    @ti.func
+    def g_read(self, F: ti.template(), x):
+        """--grav-levels sum: CIC read at x of the potential F (ghost-layer grid) and of its
+        centred-difference acceleration [AU/yr^2]"""
+        u = (x - self.lo_f[None]) / self.dx - 0.5
+        b = ti.cast(ti.floor(u), ti.i32); fr = u - b
+        a = ti.Vector([0.0, 0.0, 0.0]); ph = 0.0
+        for o in ti.static(ti.grouped(ti.ndrange(2, 2, 2))):
+            c = ti.max(ti.min(b + o + 2, self.N + 2), 1)
+            wt = 1.0
+            for k in ti.static(range(3)):
+                wt *= fr[k] if o[k] == 1 else 1.0 - fr[k]
+            ph += wt * F[c]
+            for k in ti.static(range(3)):
+                e = ti.Vector([0, 0, 0]); e[k] = 1
+                a[k] += -wt * (F[c + e] - F[c - e]) / (2.0 * self.dx)
+        return a, ph
+
+    @ti.func
+    def g_dread(self, F: ti.template(), x, mself):
+        """--grav-levels sum-gradient: acceleration as the exact gradient of the CIC-read
+        potential, -sum_o grad(w_o) F[o], plus (own level, mself = the particle's mass) the
+        gradient of its own cloud's term, + mself grad(phi_self) / 2, so that the force is
+        exactly minus the gradient of the booked Egrav"""
+        u = (x - self.lo_f[None]) / self.dx - 0.5
+        b = ti.cast(ti.floor(u), ti.i32); fr = u - b
+        a = ti.Vector([0.0, 0.0, 0.0])
+        f0 = F[ti.max(ti.min(b + 2, self.N + 2), 1)]       # subtracted: the weight gradients sum to 0
+        for o in ti.static(ti.grouped(ti.ndrange(2, 2, 2))):
+            c = ti.max(ti.min(b + o + 2, self.N + 2), 1)
+            dw = ti.Vector([0.0, 0.0, 0.0])
+            for k in ti.static(range(3)):
+                d = (1.0 if o[k] == 1 else -1.0) / self.dx
+                for j in ti.static(range(3)):
+                    if ti.static(j != k):
+                        d *= fr[j] if o[j] == 1 else 1.0 - fr[j]
+                dw[k] = d
+            ws = 0.0
+            for o2 in ti.static(ti.grouped(ti.ndrange(2, 2, 2))):
+                w2 = 1.0
+                for k in ti.static(range(3)):
+                    w2 *= fr[k] if o2[k] == 1 else 1.0 - fr[k]
+                ws += w2 * self.green_at(o - o2)
+            a += dw * (-(F[c] - f0) + mself * ws)
+        return a
+
+    @ti.kernel
+    def grav_gather(self, first: ti.i32):
+        """--grav-levels sum: add this level's part of the acceleration to gas.ag: phs for
+        particles whose leaf is finer, phb for this level's own (level 0 first zeroes it)"""
+        for p in range(self.gas.n[None]):
+            if first == 1:
+                self.gas.ag[p] = ti.Vector([0.0, 0.0, 0.0])
+            if self.gas.m[p] > 0:
+                L = self.gas.lev_leaf[p]
+                if ti.static(getattr(self.gas, 'grav_gread', False)):
+                    if L > self.level:
+                        self.gas.ag[p] += self.g_dread(self.phs, self.gas.x[p], 0.0)
+                    elif L == self.level:
+                        self.gas.ag[p] += self.g_dread(self.phb, self.gas.x[p], self.gas.m[p])
+                else:
+                    if L > self.level:
+                        a, ph = self.g_read(self.phs, self.gas.x[p])
+                        self.gas.ag[p] += a
+                    elif L == self.level:
+                        a, ph = self.g_read(self.phb, self.gas.x[p])
+                        self.gas.ag[p] += a
+
+    @ti.kernel
+    def potential_energy_sum(self) -> ti.f64:
+        """--grav-levels sum: this level's part of Egrav [M_sun (AU/yr)^2]: 1/2 m phs for
+        finer particles, 1/2 m (phb - m phi_self) for this level's own"""
+        s = ti.cast(0.0, ti.f64)
+        for p in range(self.gas.n[None]):
+            if self.gas.m[p] > 0:
+                L = self.gas.lev_leaf[p]
+                if L > self.level:
+                    a, ph = self.g_read(self.phs, self.gas.x[p])
+                    s += 0.5 * ti.cast(self.gas.m[p], ti.f64) * ti.cast(ph, ti.f64)
+                elif L == self.level:
+                    a, ph = self.g_read(self.phb, self.gas.x[p])
+                    u = (self.gas.x[p] - self.lo_f[None]) / self.dx - 0.5
+                    fr = u - ti.floor(u)
+                    ps = 0.0
+                    for o in ti.static(ti.grouped(ti.ndrange(2, 2, 2))):
+                        for o2 in ti.static(ti.grouped(ti.ndrange(2, 2, 2))):
+                            wt = 1.0
+                            for k in ti.static(range(3)):
+                                wt *= (fr[k] if o[k] == 1 else 1.0 - fr[k]) * (fr[k] if o2[k] == 1 else 1.0 - fr[k])
+                            ps += wt * self.green_at(o - o2)
+                    s += 0.5 * ti.cast(self.gas.m[p], ti.f64) * ti.cast(ph - ps * self.gas.m[p], ti.f64)
+        return s
+
     def rho_set(self, kmin, kmax=1 << 20):
         """--grav-split particle: CIC density [code units, as rhoc] on this grid of the
         particles whose leaf level is in [kmin, kmax] (kmax open: the particles inside
@@ -1574,12 +1702,23 @@ class Mesh:
                         a += wt * self.akc[b + o]; Gm += wt * self.guc[b + o]; ek += wt * self.ekc[b + o]
                     self.gas.akp[p] = a; self.gas.gkp[p] = Gm; self.gas.ekp[p] = ek
 
+    @ti.func
+    def grav_acc(self, p):
+        """gravitational acceleration of particle p [AU/yr^2]: default, this level's centred-
+        difference field, CIC-read; --grav-levels sum: gas.ag, filled by Hierarchy.grav_gather"""
+        a = ti.Vector([0.0, 0.0, 0.0])
+        if ti.static(getattr(self.gas, 'grav_sum', False)):
+            a = self.gas.ag[p]
+        else:
+            a = self.cic_vec(self.acc, self.gas.x[p])
+        return a
+
     @ti.kernel
     def kick(self, dt_yr: ti.f32):
         """v += a dt for particles whose leaf is this level (AU/yr^2 -> km/s)"""
         for p in range(self.gas.n[None]):
             if self.gas.lev_leaf[p] == self.level and self.gas.m[p] > 0:
-                self.gas.v[p] += self.cic_vec(self.acc, self.gas.x[p]) * dt_yr / AU_YR_PER_KMS
+                self.gas.v[p] += self.grav_acc(p) * dt_yr / AU_YR_PER_KMS
 
     @ti.kernel
     def kick_rung(self, tau: ti.i32, unit: ti.f32):
@@ -1591,7 +1730,7 @@ class Mesh:
                 if tau % (1 << r) == 0:
                     h = 0.5 * unit * ti.cast(1 << r, ti.f32)
                     vg0 = self.gas.v[p]
-                    dvg = self.cic_vec(self.acc, self.gas.x[p]) * h / AU_YR_PER_KMS
+                    dvg = self.grav_acc(p) * h / AU_YR_PER_KMS
                     self.gas.v[p] += dvg
                     if self.gas.kp[p] > 0.5 and self.gas.kp_req[None] == 2:
                         # SPH pressure: pair force on the bulk motion, P dV + viscous heating of the

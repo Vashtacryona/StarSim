@@ -32,6 +32,8 @@ conversation until 1 Dec 2026; this file carries over what that conversation kne
 * Windows, PowerShell, NVIDIA GTX 1050 (CUDA, limited memory: don't run a test and a
   500k-particle run at the same time).  Project: D:\starsim_project, venv: `.venv`.
 * `.venv\Scripts\activate`, then `python -m starsim.run ...`.  Taichi 1.7.4.
+* New computer: SETUP.md + requirements.txt (pinned, tested 3 Dec).  .venv cannot be copied
+  (it points at the local Python 3.12 install); Python 3.12 must be installed there.
 * Git repo with .gitignore excluding runs/, .venv/, *.npz, *.ssnp (data stays local).
 
 ## Running
@@ -83,6 +85,10 @@ Run from the project root; all take `STARSIM_ARCH=cuda` to use the GPU (default 
 * t_estage.py NBIG - energy ledger by stage of advance() from a checkpoint (what each
   stage changes, minus gravity work, vs what it books in kp_R).  env EXACTROUND,
   GRAV_SPLIT, SPH_NLIST, FASTRAD, RADRTOL.  ~6 min per big step at ckpt 31371.
+* t_gpair.py, t_gravb.py, t_core.py take env GRAV_LEVELS=sum|sum-gradient (--grav-levels);
+  t_core.py also prints momentum |sum m v|/sum m|v| and the core centre of mass per big step.
+* t_gpair.py - reciprocity of the nested gravity between two particles (same level vs across
+  a boundary; env NPAIR, GRAV_SPLIT; ~0.8 s per pair on the GPU).
 * t_gravb.py - gravity alone from a checkpoint (default: latest in _keep): net force,
   mesh vs direct sum by distance to box faces, and work of the mesh force vs change of
   the booked Egrav along frozen straight paths (the Etot-drift test; ~10 min GPU).
@@ -167,7 +173,17 @@ Run from the project root; all take `STARSIM_ARCH=cuda` to use the GPU (default 
   recommended until that is understood.  The rest is gravity, ~-1% of the gravity
   work per step: not stale potentials, not rungs (t_core ONERUNG=1), not the level
   split (--grav-split particle, opt-in), not the time step (CFLX=0.5): the mesh force is
-  ~0.6-0.9% off the gradient of the booked Egrav (t_gravb C at ckpt 33146).
+  ~0.6-0.9% off the gradient of the booked Egrav (t_gravb C at ckpt 33146).  A force that is the exact
+  gradient of each particle's own Egrav term was tried (t_gravb FORCE=grad) and made
+  everything worse; likely cause now: asymmetric coupling between levels (NEXT_STEPS
+  "Gravity: exact-gradient force tried and rejected", with the options).  Confirmed 3 Dec by
+  tools/t_gpair.py (pairs across a level boundary: force asymmetry 1-20%, same level
+  1e-6).  BUT the fix for that, `--grav-levels sum` (opt-in, 3 Dec afternoon: pairs
+  reciprocal to 1e-7), leaves the drift unchanged, so the level coupling is NOT the cause:
+  the drift is the single-level stencil (centred-difference force vs gradient of the CIC
+  potential).  `--grav-levels sum-gradient` removes the energy error but compresses the core
+  ~6x faster (force noise at cell faces) - not recommended.  Options left (TSC assignment,
+  accept it) in NEXT_STEPS "Sum-over-levels gravity implemented and tested".
 * GPU memory: the run crashed twice (3 Dec 01:15, 01:40) adding the 13th level -
   allocations above ~2.7 GB fail intermittently on this card.  The packed radiation
   solver is now sized to the thick levels (~190 MB less).  More savings listed in

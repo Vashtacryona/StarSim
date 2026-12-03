@@ -11,7 +11,7 @@
 #       SPH_NLIST=1 (--sph-nlist on), RADEVERY (radiation every N substeps),
 #       FASTRAD=1 (--fast-radiation), RADRTOL (--rad-rtol), GRAV_SPLIT=1 (--grav-split particle),
 #       FRESHGRAV=1 (all levels' potentials every substep), ONERUNG=1 (every particle on the
-#       finest rung: tests the hierarchical kicks).  Prints an energy ledger per big step:
+#       finest rung: tests the hierarchical kicks), GRAV_LEVELS=sum (--grav-levels sum).  Prints an energy ledger per big step:
 #       gravity error (dEgrav + work of the gravity kicks) and the rest of dEtot
 #   python tools\t_core.py NBIG
 import os as _o, sys as _s
@@ -24,6 +24,9 @@ run = _o.environ.get('CKPT_RUN', 'runs/be_500k_sph2_keep')
 cfg = json.load(open(_o.path.join(run, 'config.json'))); cfg.update(arch=ARCH, profile=False)
 if _o.environ.get('EXACTROUND'):                                 # env EXACTROUND=1/0: --exact-rounding on/off
     cfg['exact_rounding'] = _o.environ['EXACTROUND'] == '1'
+if _o.environ.get('GRAV_LEVELS'):                               # env GRAV_LEVELS=sum/nested
+    cfg['grav_levels'] = _o.environ['GRAV_LEVELS']
+print('gravity levels:', cfg.get('grav_levels', 'nested'), flush=True)
 print('exact rounding (directions, rescales in f64):', bool(cfg.get('exact_rounding', False)), flush=True)
 if _o.environ.get('CFLX'):                       # scale cfl and ff_frac (time-integration error test)
     cfg.update(cfl=cfg['cfl'] * float(_o.environ['CFLX']), ff_frac=cfg['ff_frac'] * float(_o.environ['CFLX']))
@@ -161,6 +164,11 @@ for i in range(int(sys.argv[1]) if len(sys.argv) > 1 else 3):
           f"  rest {dE - Gerr:+.3e}  (dEkin {d['Ekin']-prev['Ekin']:+.3e} dEint {d['Eint']-prev['Eint']:+.3e}"
           f" dEchem {d['Echem']-prev['Echem']:+.3e} dErad {d['Erad']-prev['Erad']:+.3e})", flush=True)
     print(f"    leaf-level changes this big step: inward {cross[0]}, outward {cross[1]}", flush=True)
+    _m = g.m.to_numpy()[:g.n[None]].astype(np.float64); _v = g.v.to_numpy()[:g.n[None]].astype(np.float64)
+    _x = g.x.to_numpy()[:g.n[None]].astype(np.float64); _k = g.kp.to_numpy()[:g.n[None]] > 0.5
+    _P = (_m[:, None] * _v).sum(0); _c = (_m[_k, None] * _x[_k]).sum(0) / max(_m[_k].sum(), 1e-300)
+    print(f"    momentum |sum m v| / sum m|v| {np.linalg.norm(_P) / (_m * np.linalg.norm(_v, axis=1)).sum():.3e};"
+          f"  kinetic-pressure (core) centre of mass [AU] {_c[0]:+.4f} {_c[1]:+.4f} {_c[2]:+.4f}", flush=True)
     led.append((dt, dE, Gerr, cross[0], cross[1])); cross[0] = cross[1] = 0
     prev = d
 print(f"total dEtot={prev['Etot']-d0['Etot']:+.3e} over {sim.t - d0['t']:.3f} yr; end jets:", jets(), flush=True)

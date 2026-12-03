@@ -101,6 +101,8 @@ class Simulation:
             self.n_cap = max(self.n_cap, len(state["m"]) + 16)
         self.gas = Gas(self.n_cap, sigma=cfg["sigma"], z_rot=cfg["z_rot"])
         self.gas.exact_rounding = bool(cfg.get("exact_rounding", False))     # before any kernel that uses iso() compiles
+        self.gas.grav_sum = cfg.get("grav_levels", "nested") in ("sum", "sum-gradient")   # before the Hierarchy
+        self.gas.grav_gread = cfg.get("grav_levels", "nested") == "sum-gradient"
         self.H = Hierarchy(self.gas, N=cfg["grid"], L=cfg["box_AU"], max_levels=cfg.get("max_levels", 12),
                            refine_jeans=cfg.get("refine_jeans", 8.0), n_min=cfg.get("n_min", 8),
                            Z=cfg["Z"], zeta_cr=cfg["zeta_cr"], radiation=cfg["radiation"], gravity=True,
@@ -271,6 +273,7 @@ class Simulation:
         while tau < T:
             rmin = min(int(g.min_rung()), int(rl.min()))
             h = (1 << rmin) - tau % (1 << rmin)
+            H.grav_gather()                             # --grav-levels sum: summed acceleration
             for l in H.levels:                          # opening half kicks
                 l.kick_rung(tau, unit)
             lost += H.root.drift(h * unit)
@@ -289,6 +292,7 @@ class Simulation:
             if H.kp_on:
                 H.kp_forces(set(sync))
                 pr.lap("kinetic pressure")
+            H.grav_gather()
             for l in H.levels:                          # closing half kicks
                 l.kick_rung(tau, unit)
             dts_due = [(1 << int(rl[k])) * unit * yr if k in sync else 0.0 for k in range(nl)]
@@ -515,7 +519,8 @@ def default_config(a):
                 kp_split=a.kp_split or 0.0, kp_method=a.kp_method or "mesh", kp_ngb=a.kp_ngb or 64,
                 sph_nlist=a.sph_nlist == "on", sph_relax=a.sph_relax if a.sph_relax is not None else 3,
                 rad_rtol=a.rad_rtol if a.rad_rtol is not None else 1e-3,
-                grav_split=a.grav_split or "cell", exact_rounding=a.exact_rounding == "on")
+                grav_split=a.grav_split or "cell", exact_rounding=a.exact_rounding == "on",
+                grav_levels=a.grav_levels or "nested")
 
 
 def main(argv=None):
@@ -622,6 +627,18 @@ def main(argv=None):
                          "(experimental): by particle, clouds kept whole - each particle counted once on "
                          "every level.  Kept by the run once set; can be changed when resuming (the change "
                          "of the measured Egrav is booked like a re-mesh)")
+    ap.add_argument("--grav-levels", choices=["nested", "sum", "sum-gradient"], default=None,
+                    help="how the refinement levels' potentials are combined.  nested (default, the "
+                         "original): a child takes its parent's potential of the outside mass, "
+                         "interpolated to its cells; the force between particles on different levels is "
+                         "then not reciprocal (1-20%% near a box face, tools/t_gpair.py) and Etot drifts "
+                         "by ~1%% of the gravity work.  sum (experimental): a particle feels each coarser "
+                         "level's potential of that level's own particles, read on that level's grid, plus "
+                         "its own level's potential of its box: reciprocal forces, one pair energy.  "
+                         "sum-gradient (experimental): the same potentials, force = exact gradient of the "
+                         "CIC-read potential (energy-consistent; not exactly momentum-conserving).  Kept "
+                         "by the run once set; can be changed when resuming (the change of the measured "
+                         "Egrav is booked like a re-mesh)")
     ap.add_argument("--exact-rounding", choices=["on", "off"], default=None,
                     help="random directions (collisions, kinetic-pressure isotropy, splitting) and the "
                          "energy rescales of the kinetic-pressure kicks built in double precision.  off "
@@ -668,6 +685,8 @@ def main(argv=None):
         gs_old = cfg.get("grav_split", "cell") or "cell"
         if a.grav_split is not None: cfg["grav_split"] = a.grav_split
         if a.exact_rounding is not None: cfg["exact_rounding"] = a.exact_rounding == "on"
+        gl_old = cfg.get("grav_levels", "nested") or "nested"
+        if a.grav_levels is not None: cfg["grav_levels"] = a.grav_levels
         if a.cfl is not None: cfg["cfl"] = a.cfl
         if a.ff_frac is not None: cfg["ff_frac"] = a.ff_frac
         if a.split: cfg["split_factor"] = a.split_factor
@@ -720,6 +739,19 @@ def main(argv=None):
         sim.H.grav_split = gs == "particle"; sim.H.gravity(); e_new = sim.H.potential_energy()
         sim.eg_remesh = getattr(sim, "eg_remesh", 0.0) + (e_new - e_old)
         print(f"gravity split changed {gs_old} -> {gs}: measured Egrav {e_old:.6e} -> {e_new:.6e} erg (booked)")
+    if a.resume and (cfg.get("grav_levels", "nested") or "nested") != gl_old:
+        # Egrav as measured by the old scheme (phi only: no forces needed) vs the new one
+        H_ = sim.H; H_.deposit()
+        H_.grav_sum = gl_old in ("sum", "sum-gradient"); H_._phi_np, H_._ext = {}, {}
+        if H_.grav_sum and getattr(H_.levels[0], "phb", None) is None:
+            raise SystemExit("switching from --grav-levels sum back to nested on resume is not supported")
+        H_.gravity(); e_old = H_.potential_energy()
+        H_.grav_sum = sim.gas.grav_sum; H_._phi_np, H_._ext = {}, {}
+        H_.gravity(); e_new = H_.potential_energy()
+        sim.eg_remesh = getattr(sim, "eg_remesh", 0.0) + (e_new - e_old)
+        print(f"gravity levels changed {gl_old} -> {cfg['grav_levels']}: measured Egrav {e_old:.6e} -> {e_new:.6e} erg (booked)")
+    if sim.H.grav_sum:
+        print(f"gravity: levels summed, reciprocal between levels (--grav-levels {cfg['grav_levels']}, experimental)")
     if sim.H.grav_split:
         print("gravity: box mass split by particle (--grav-split particle, experimental)")
     if sim.gas.exact_rounding:
