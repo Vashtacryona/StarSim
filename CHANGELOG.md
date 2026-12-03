@@ -4,6 +4,50 @@ What changed, why, and how it was checked.  Newest first.  Status: **default** (
 every run), **opt-in** (needs a flag), **test only**.  Details and numbers are in
 NEXT_STEPS.md under the same dates; the owner's requirements are in PRINCIPLES.md.
 
+## 3 Dec 2026 (night) - `--grav-stencil 4` (opt-in); t_gravb radial bins (B2)
+
+* What: --grav-stencil {2,4} (default 2): 4th-order antisymmetric difference (2/3, -1/12) for
+  the gravity field on each level, 2nd order within 2 cells of a box face; nested only
+  (refused with --grav-levels sum); can be switched on resume (Egrav is unchanged).
+  grid.py Mesh.grad, run.py.  t_gravb: env GRAV_STENCIL, EPSR; new section B2 (inward force
+  vs direct sum with 0.1-cell softening in radial bins around the core).  t_core: env
+  GRAV_STENCIL.
+* Why: t_stencil/Gemini review: the CD2 force does 1 - (k dx)^2/6 of the work the booked
+  Egrav needs; CD4 1 - O(u^4).
+* Check (GPU): kernel vs numpy 1.5e-7 (PASS).  t_gravb ckpt 33146: interior mismatch
+  -1.32e-2 -> -4.6e-4; the 2-cell face band unchanged (+1.35 of its dEgrav), so the total goes
+  -8.9e-3 -> +3.6e-3.  B2: mesh inward force too weak in the core, CD2 -11.6/-8.0/-4.6/-1.1%
+  at 0-0.45/0.9/1.8/3.6 AU, CD4 -8.6/-5.7/-3.3/-0.7%.  t_core 10 big steps from 31371: drift
+  -4.5e37 erg/yr (nested -1.12e38); the core contracts like sum-gradient (rho_c +11.7% vs
+  nested after 9 steps, T_c 949 vs 908 K).  Same speed.  My earlier dismissal of Gemini's
+  "soft at the peak" was wrong (section B's reference was over-softened).
+* Status: opt-in, experimental; proposed for the continued run.  Found: the first core is
+  under-resolved in gravity (NEXT_STEPS "--grav-stencil 4 tested").
+
+## 3 Dec 2026 (late evening) - Gemini second round checked; t_stencil PATHL
+
+* What: tools/t_stencil.py takes env PATHL (path length in cells, random mode).
+* Why/check: Gemini agreed CD4 (2/3, -1/12) is the stencil; its short-path nuance confirmed
+  (PATHL=0.1 shifts the per-path ratio) but irrelevant for the drift (work and Egrav
+  changes telescope along a trajectory).  Its "+4.7% in one step" puzzle came from my
+  mis-stated table; per step the sum-gradient compression matches a uniform 1.3% stronger
+  force (+0.5/1.9/2.8/4.7% observed vs +0.3/1.4/3.1/5.4% estimated).  NEXT_STEPS "Gemini
+  review, second round".
+* Status: test only.
+
+## 3 Dec 2026 (evening) - Gemini review checked; tools/t_stencil.py
+
+* What: tools/t_stencil.py (CPU, test only): work of a CIC-read difference-stencil force
+  vs change of the CIC-read potential for plane waves, paths node-to-node / along an axis /
+  random.
+* Why: Gemini's review proposed a stencil (3/4, -1/8) to remove the gravity energy error.
+* Check: Gemini's formula cos^2(u/2) reproduced exactly, but only for node-to-node paths;
+  for paths starting anywhere the ratio is D(u)/k: CD2 1 - u^2/6, Gemini's stencil
+  1 + u^2/12 (over-corrects), standard CD4 (2/3, -1/12) 1 - O(u^4).  Also: my earlier
+  force-noise explanation of the sum-gradient compression is withdrawn (T_c on the
+  adiabat; frozen-path work only +1.3%).  Details: NEXT_STEPS "Gemini review".
+* Status: test only; no code change in starsim/.
+
 ## 3 Dec 2026 (afternoon) - `--grav-levels sum|sum-gradient` (opt-in, not recommended)
 
 * What: gravity summed over levels: each level keeps the potential of its own leaf

@@ -883,3 +883,155 @@ Options left for the drift (none tried):
   (b) keep the centred force and book Egrav consistently with it, i.e. measure the energy
       error as accepted numerics and stop chasing it (it is ~2e-3 |Egrav| over the run);
   (c) a 4th-order difference stencil (smaller mismatch, not zero).
+
+## Gemini review of the gravity drift (3 Dec evening): checked
+
+Review request: docs/review_gemini_2026-12-03.md.  Gemini did not see grid.py/hierarchy.py
+(truncated in its repomix input).  Claim by claim:
+
+* C1 (level coupling not the cause): agrees.  Its explanation of why `sum` has the larger
+  one-level mismatch (-1.3e-2 vs -6.0e-3: cutting the child-box mass out of phs_k adds
+  short-wavelength power) is plausible, not tested.
+* C2 (single-level stencil; O((k dx)^2), independent of dt): RIGHT in sign, order and
+  dt-independence (matches CFLX=0.5 and K = 10/20/40 in t_gravb).  Its coefficient is not:
+  it derived W/(-dphi) = cos^2(u/2) = 1 - u^2/4 (u = k dx) for paths from one grid node to
+  the next.  tools/t_stencil.py (CPU, plane waves) reproduces that exactly for node-to-node
+  paths (0.99039 / 0.91573 / 0.77779 at u = 0.196 / 0.589 / 0.982), but for paths starting
+  anywhere - what particles do - the CIC factors of force read and potential read cancel and
+  the ratio is the stencil's own symbol D(u)/k: CD2 sin(u)/u = 1 - u^2/6 (measured 0.99363 /
+  0.94301 / 0.84663 vs 0.99359 / 0.94317 / 0.84693).  u^2/6 = 0.6% means u ~ 0.19 (~33 cells
+  per wavelength), consistent with the measured one-level -6.0e-3.
+* Its proposed "CIC-matched" stencil c1 = 3/4, c2 = -1/8 is WRONG for this purpose: it is
+  exact only node-to-node; for random paths it over-corrects to 1 + u^2/12 (+0.32% at
+  u = 0.2, +2.2% at 0.59) - a gravity error of the opposite sign, half the size of CD2's.
+  The standard 4th-order stencil c1 = 2/3, c2 = -1/12 gives 1 - O(u^4): 1.00000 / 0.99599 /
+  0.97206 (axis), 1.00000 / 0.99825 / 0.98442 (random directions).  That is the one to try.
+  Antisymmetric, so on one grid it keeps reciprocity (momentum) and zero self-force.
+* C3: my "force-noise heating" explanation is withdrawn.  Gemini's check is right: T_c in
+  sum-gradient follows the adiabat (gamma ~1.43: 899 x (2.180/1.907)^0.429 = 952 K,
+  observed 953 K), so there is no excess heating; the contraction is coherent.  Its first
+  proposed test is answered by existing t_gravb output (ckpt 33146, frozen straight paths,
+  0.4 yr): work of all particles nested +7.456e39, sum +7.456e39, sum-gradient +7.554e39
+  erg, i.e. the sum-gradient force does 1.3% more work on the same paths - no gross bug.
+  A ~1% stronger pull is enough to drive the observed response: the core's binding energy
+  is ~GM^2/R ~ 3e42 erg, so the extra work (~1e39-1e40 per step) is <1% of it, and a big
+  step is ~0.4 central free-fall times.  Gemini's figure of 10-30% softer nested force at
+  the peak is not supported: t_gravb B (core-interior group, 200 targets) gives mean radial
+  error -0.052 (nested) vs -0.063 (sum-gradient) against a Plummer-softened direct sum, a
+  ~1% difference (but no radial bins near the centre; their suggestion to add them is fair).
+  Lesson: the first core's compression rate responds strongly to ~1% changes in the force.
+  Not yet done: the single-particle self-term test of g_dread.
+* Q3 (no energy conserved by a centred-difference + CIC force): conclusion right (the force
+  is not the gradient of any function of the particle positions); its stated reason (the
+  grid field not being parallel to k) is imprecise - the grid field is a discrete gradient;
+  the non-conservation comes from mismatched interpolation and differencing.
+* Q4 (no PM scheme conserves both energy and momentum exactly): agrees, standard
+  (Hockney & Eastwood).
+* Ledger caveat (gravity work measured before the pressure kick): does not apply; kick_rung
+  books the gravity work at the mean velocity over the whole kick (gravity + pressure).
+
+Next (proposed): `--grav-stencil 4` (opt-in): CD4 field on each level, CD2 within 2 cells of a
+box face (nested) or 3 ghost layers (sum).  Test: t_stencil-style check in t_gravb C (one-
+level mismatch should fall from -6e-3 to ~-1e-4 if the u^2 term dominates), force vs direct
+sum, then t_core 10 big steps vs nested10.
+
+## Gemini review, second round (3 Dec evening): checked
+
+Sent: docs/review_gemini_2026-12-03_followup.md (with the gravity code it had not seen).
+* It agrees that D(u)/k, not cos^2(u/2), governs particles at random phases, and that CD4
+  (2/3, -1/12) is the stencil; (3/4, -1/8) withdrawn.  Its Poisson-summation argument (the
+  CIC factor multiplies the m = 0 harmonic of force and potential alike) is right.
+* Its nuance about short paths is right: t_stencil.py PATHL=0.1 (random directions) gives a
+  per-path regression CD2 0.99111 / CD4 0.99745 at u = 0.196 (PATHL=3: 0.99364 / 1.00000).
+  It does not matter for the drift: the work over consecutive steps adds up to the work
+  over the whole path and the Egrav changes telescope, so the long-path ratio is what
+  accumulates (consistent with t_gravb's K = 10/20/40 giving the same mismatch).
+* g_dread's self term: it checked the algebra (product rule + symmetric G) and the index
+  alignment of pad/F/green_at; agrees.  Not yet tested numerically (single-particle test).
+* t_gravb B sign: right - rh points outward, so rerr < 0 means the mesh pulls inward MORE
+  than the Plummer (eps = 1 leaf cell) reference: nested 5.2%, sum-gradient 6.3% stronger
+  (the reference itself is softened more than green()'s 0.5 dx self cell).
+* Its "open puzzle" (+4.7% rho_c in ONE big step) was a misreading caused by my first
+  review summary, whose sum-gradient row started at big step 3 and said "from the first
+  step".  Actual rho_c ratio sum-gradient/nested by big step: +0.5, +1.9, +2.8, +4.7, +6.1,
+  +7.4, +8.2, +10.5, +11.2, +12.3%.  Its own estimate for a uniform 1.3% extra inward force,
+  d(rho)/rho ~ 1.85 eps (t/t_ff)^2 with t_ff = 1.53 yr, gives +0.3, +1.4, +3.1, +5.4% for the
+  first four steps (observed 0.5, 1.9, 2.8, 4.7), then overshoots as the pressure response
+  sets in.  So the 1.3% stronger force measured on frozen paths explains the faster
+  compression quantitatively; no bug is needed.  (Also corrected: the gravity work ratio
+  in big step 0 is 1.76x, 3.16e39 vs 1.79e39 erg, not 2.8x.)
+* Advice taken for --grav-stencil 4:
+  - nested: CD4 at cells 2..N-3, CD2 at 1 and N-2, the existing one-sided rule at 0, N-1;
+    no one-sided 4th-order stencils (not antisymmetric, self-force).  Judge the border
+    with t_gravb section D (< 2 cells from a face vs the rest);
+  - sum: 3 ghost layers ((N+6)^3, cells -3..N+2); separations reach N+3 < (2N+8)/2, so
+    the FFT period can stay 2N+8 (2N+16 = 144 may be faster than 136 in cuFFT).
+* Criteria it proposes for choosing a scheme (agreed): (1) shell-averaged radial force bias
+  in radial bins around the core centre on the finest level, against a direct sum with
+  small softening (eps ~0.1 dx); (2) energy consistency; (3) net momentum and per-particle
+  scatter.  t_gravb needs (1) added.
+* Its decisive test: t_core 10 big steps with CD4 from ckpt 31371.  If rho_c follows
+  sum-gradient, nested's CD2 was too soft at the peak; if it stays with nested, the
+  sum-gradient response belongs to that scheme.
+
+## --grav-stencil 4 tested on the GPU (3 Dec night): energy better, and the core was too soft
+
+Implemented: Mesh.grad() with grav_stencil 4 uses (2/3, -1/12) at cells 2..N-3, CD2 at 1 and
+N-2, one-sided at 0 and N-1 (as before); nested only.  Kernel vs numpy on ckpt 31371
+levels 0/6/11: max difference 1.5e-7 of max|a| (PASS).  Same speed (t_core wall 1873 s vs
+1936 s for 10 big steps).
+
+t_gravb, ckpt 33146 (files t_gravb_33146_cd2b2.txt, t_gravb_33146_cd4.txt):
+  energy mismatch (dEgrav + W)/|dEgrav| over 0.4 yr frozen paths     CD2        CD4
+    all particles                                                   -8.9e-3    +3.6e-3
+    stay on one level                                               -6.0e-3    +6.6e-3
+    D: >= 2 cells from any face (430,517 particles)                 -1.32e-2   -4.6e-4   (28x smaller)
+    D: < 2 cells from a box face (117,193)  dEgrav -3.9e37, W +9.2e37  +1.35      +1.35    (unchanged)
+    cross a level boundary (43 particles)                           -0.90      -0.90
+  So CD4 does what t_stencil predicted in the interior.  What is left is the 2-cell band at
+  box faces (one-sided/CD2 differences on top of the interpolated outside potential): its
+  error is the same with both stencils and of the opposite sign; with CD2 the interior error
+  had partly cancelled it.  That band is now the main gravity energy error.
+  Net force 2.7e-6 (unchanged).
+
+B2 (new): shell-averaged inward force, mesh vs direct sum softened 0.1 leaf cell, by
+distance from the core centre (finest cell 0.2255 AU):
+    r [finest cells]   r [AU]       CD2       CD4
+    0-2                0-0.45       -11.6%    -8.6%
+    2-4                0.45-0.90    -8.0%     -5.7%
+    4-8                0.90-1.80    -4.6%     -3.3%
+    8-16               1.8-3.6      -1.1%     -0.7%
+    16-64              3.6-14       +0.0-0.1% +0.0-0.1%
+  The mesh gravity is too weak inside the first core (R90 ~1.7-3 AU), by ~12% within 2
+  finest cells.  Gemini was right that nested is "soft at the peak" (my earlier rejection
+  used section B, whose reference was softened by a whole cell and so looked weaker than
+  the mesh).  CD4 removes about a quarter to a third of the deficit; the rest is the CIC
+  deposit/read and the 0.5 dx self-cell Green function, i.e. resolution.
+
+t_core, 10 big steps from ckpt 31371 (t_core_31371_cd4.txt), rho_c relative to nested:
+    big step         0     1     2     3     4     5     6     7      8      9
+    CD4             +0.5  +1.6  +2.8  +4.6  +5.3  +7.0  +8.8  +10.7  +11.7  (+22.7)
+    sum-gradient    +0.5  +1.9  +2.8  +4.7  +6.1  +7.4  +8.2  +10.5  +11.2  +12.3
+  T_c: CD4 898 -> 950 K, sum-gradient 899 -> 953 K, nested 896 -> 909 K.  CD4 follows
+  sum-gradient step by step.  (Big step 9: rho_c 2.382e-9 with T_c 950 K, a jump T_c does
+  not follow; probably the peak estimate, not checked.)  By Gemini's decisive test: the
+  nested CD2 core was held up by a too-weak central gravity, and both stronger forces let it
+  contract toward a tighter equilibrium.  The compression is still going at the end of the
+  test (~1-2% per big step); whether it settles is not known.
+  Energy: gravity error +7.5e36 erg/yr (nested -6.3e37), per step -2e37..+4e37 (the face
+  band); rest -5.3e37 erg/yr (nested -4.9e37); dEtot -4.5e37 erg/yr (nested -1.12e38).
+  Momentum ratio 1.25-1.27e-3, core centre-of-mass drift as nested.
+
+Conclusions
+* --grav-stencil 4: interior energy error 28x smaller, total drift 2.5x smaller, force closer
+  to the direct sum everywhere in the core, same cost.  It changes the core evolution, and
+  the change goes toward the more accurate force.  Proposed for the continued run (still
+  opt-in until the owner agrees).
+* Bigger issue: the first core's centre is under-resolved in gravity (4-12% too weak inside
+  ~2 AU even with CD4), and its density responds strongly (~10% in 5 yr to a ~3% change in
+  the central force).  Results for rho_c, T_c of the first core are not converged in the
+  gravity resolution.  Test proposed: refine the centre further (one or two extra levels
+  around the core, e.g. a criterion on core radius in cells, or a lower refine-jeans
+  threshold) and repeat B2 / t_core to see whether the core converges.
+* Remaining energy error: the 2-cell face band (+1.35 of its own dEgrav) and level
+  crossings.

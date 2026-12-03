@@ -103,6 +103,9 @@ class Simulation:
         self.gas.exact_rounding = bool(cfg.get("exact_rounding", False))     # before any kernel that uses iso() compiles
         self.gas.grav_sum = cfg.get("grav_levels", "nested") in ("sum", "sum-gradient")   # before the Hierarchy
         self.gas.grav_gread = cfg.get("grav_levels", "nested") == "sum-gradient"
+        self.gas.grav_stencil = int(cfg.get("grav_stencil", 2) or 2)          # before grad() compiles
+        if self.gas.grav_stencil == 4 and self.gas.grav_sum:
+            raise SystemExit("--grav-stencil 4 is implemented for --grav-levels nested only")
         self.H = Hierarchy(self.gas, N=cfg["grid"], L=cfg["box_AU"], max_levels=cfg.get("max_levels", 12),
                            refine_jeans=cfg.get("refine_jeans", 8.0), n_min=cfg.get("n_min", 8),
                            Z=cfg["Z"], zeta_cr=cfg["zeta_cr"], radiation=cfg["radiation"], gravity=True,
@@ -520,7 +523,7 @@ def default_config(a):
                 sph_nlist=a.sph_nlist == "on", sph_relax=a.sph_relax if a.sph_relax is not None else 3,
                 rad_rtol=a.rad_rtol if a.rad_rtol is not None else 1e-3,
                 grav_split=a.grav_split or "cell", exact_rounding=a.exact_rounding == "on",
-                grav_levels=a.grav_levels or "nested")
+                grav_levels=a.grav_levels or "nested", grav_stencil=a.grav_stencil or 2)
 
 
 def main(argv=None):
@@ -627,6 +630,13 @@ def main(argv=None):
                          "(experimental): by particle, clouds kept whole - each particle counted once on "
                          "every level.  Kept by the run once set; can be changed when resuming (the change "
                          "of the measured Egrav is booked like a re-mesh)")
+    ap.add_argument("--grav-stencil", type=int, choices=[2, 4], default=None,
+                    help="difference stencil of the gravity field on each level.  2 (default, the "
+                         "original): centred 2nd order; its CIC-read force does 1 - (k dx)^2/6 of the work "
+                         "the booked Egrav needs, the main cause of the Etot drift (~1%% of the gravity "
+                         "work, tools/t_stencil.py).  4 (experimental): 4th order (2/3, -1/12) away from "
+                         "box faces (2nd order within 2 cells of a face); --grav-levels nested only.  Egrav "
+                         "is unchanged, so it can be switched freely when resuming")
     ap.add_argument("--grav-levels", choices=["nested", "sum", "sum-gradient"], default=None,
                     help="how the refinement levels' potentials are combined.  nested (default, the "
                          "original): a child takes its parent's potential of the outside mass, "
@@ -687,6 +697,7 @@ def main(argv=None):
         if a.exact_rounding is not None: cfg["exact_rounding"] = a.exact_rounding == "on"
         gl_old = cfg.get("grav_levels", "nested") or "nested"
         if a.grav_levels is not None: cfg["grav_levels"] = a.grav_levels
+        if a.grav_stencil is not None: cfg["grav_stencil"] = a.grav_stencil
         if a.cfl is not None: cfg["cfl"] = a.cfl
         if a.ff_frac is not None: cfg["ff_frac"] = a.ff_frac
         if a.split: cfg["split_factor"] = a.split_factor
@@ -752,6 +763,8 @@ def main(argv=None):
         print(f"gravity levels changed {gl_old} -> {cfg['grav_levels']}: measured Egrav {e_old:.6e} -> {e_new:.6e} erg (booked)")
     if sim.H.grav_sum:
         print(f"gravity: levels summed, reciprocal between levels (--grav-levels {cfg['grav_levels']}, experimental)")
+    if sim.gas.grav_stencil == 4:
+        print("gravity: 4th-order difference stencil (--grav-stencil 4, experimental)")
     if sim.H.grav_split:
         print("gravity: box mass split by particle (--grav-split particle, experimental)")
     if sim.gas.exact_rounding:

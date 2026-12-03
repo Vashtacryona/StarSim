@@ -85,6 +85,8 @@ Run from the project root; all take `STARSIM_ARCH=cuda` to use the GPU (default 
 * t_estage.py NBIG - energy ledger by stage of advance() from a checkpoint (what each
   stage changes, minus gravity work, vs what it books in kp_R).  env EXACTROUND,
   GRAV_SPLIT, SPH_NLIST, FASTRAD, RADRTOL.  ~6 min per big step at ckpt 31371.
+* t_stencil.py (CPU, ~1 min) - energy consistency of difference stencils with CIC (env MODE=
+  random|axis|node): CD2 1 - u^2/6, CD4 1 - O(u^4).
 * t_gpair.py, t_gravb.py, t_core.py take env GRAV_LEVELS=sum|sum-gradient (--grav-levels);
   t_core.py also prints momentum |sum m v|/sum m|v| and the core centre of mass per big step.
 * t_gpair.py - reciprocity of the nested gravity between two particles (same level vs across
@@ -182,8 +184,12 @@ Run from the project root; all take `STARSIM_ARCH=cuda` to use the GPU (default 
   reciprocal to 1e-7), leaves the drift unchanged, so the level coupling is NOT the cause:
   the drift is the single-level stencil (centred-difference force vs gradient of the CIC
   potential).  `--grav-levels sum-gradient` removes the energy error but compresses the core
-  ~6x faster (force noise at cell faces) - not recommended.  Options left (TSC assignment,
-  accept it) in NEXT_STEPS "Sum-over-levels gravity implemented and tested".
+  faster - not recommended (the "force noise" explanation was later withdrawn).
+  3 Dec night: `--grav-stencil 4` (opt-in, 4th-order field): drift 2.5x smaller, interior
+  energy error 28x smaller; left: the 2-cell band at box faces.  t_gravb B2 showed the mesh
+  gravity is 4-12% too weak inside ~2 AU of the first core (CD4 less so), and with CD4 the
+  core contracts faster (rho_c +12% vs nested in 5 yr): the first core is under-resolved in
+  gravity.  NEXT_STEPS "--grav-stencil 4 tested on the GPU".
 * GPU memory: the run crashed twice (3 Dec 01:15, 01:40) adding the 13th level -
   allocations above ~2.7 GB fail intermittently on this card.  The packed radiation
   solver is now sized to the thick levels (~190 MB less).  More savings listed in

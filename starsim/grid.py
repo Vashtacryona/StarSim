@@ -1482,12 +1482,23 @@ class Mesh:
 
     @ti.kernel
     def grad(self):
+        """field = minus the difference of phi: centred 2nd order (default), or with
+        --grav-stencil 4 the 4th-order antisymmetric stencil (2/3, -1/12) at cells 2..N-3
+        (2nd order at 1 and N-2, one-sided at the faces 0 and N-1 as before).  CIC-read,
+        a centred difference does work sin(u)/u = 1 - u^2/6 of the change of the CIC-read
+        potential (u = k dx; the Etot drift), the 4th-order one 1 - O(u^4) (tools/t_stencil.py)"""
         for I in ti.grouped(self.phi):
             a = ti.Vector([0.0, 0.0, 0.0])
             for k in ti.static(range(3)):
                 ip = I; im = I
                 ip[k] = ti.min(I[k] + 1, self.N - 1); im[k] = ti.max(I[k] - 1, 0)
                 a[k] = -(self.phi[ip] - self.phi[im]) / ((ip[k] - im[k]) * self.dx)
+                if ti.static(getattr(self.gas, 'grav_stencil', 2) == 4):
+                    if I[k] >= 2 and I[k] <= self.N - 3:
+                        ip2 = I; im2 = I
+                        ip2[k] = I[k] + 2; im2[k] = I[k] - 2
+                        a[k] = -((2.0 / 3.0) * (self.phi[ip] - self.phi[im])
+                                 - (1.0 / 12.0) * (self.phi[ip2] - self.phi[im2])) / self.dx
             self.acc[I] = a
 
     @ti.func

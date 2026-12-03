@@ -4,7 +4,9 @@
 #  B. mesh force vs direct summation (Plummer softening = the particle's leaf cell size)
 #     binned by distance to the edge of its own box and to the nearest finer box;
 #     and the force jump a particle meets when it crosses into a finer box
-#     (child-level vs parent-level force at the same point)
+#     (child-level vs parent-level force at the same point).
+#     B2: shell-averaged inward force, mesh vs direct sum with small softening (EPSR leaf
+#     cells), in radial bins around the core centre [cells of the finest level]
 #  C. energy consistency: particles moved along straight lines x0 + v t (others fixed)
 #     in K small steps; the work of the mesh force (trapezoid, f64) is compared with the
 #     change of the measured Egrav (H.potential_energy, as in Etot).  Mismatch per year
@@ -13,6 +15,7 @@
 #     Control: the same with the root level only.
 #   env CKPT_RUN, CKPT_FILE, STARSIM_ARCH=cuda, NT (targets per bin, 200), T (path yr, 0.4),
 #       PARTS (C, D; default CD), GRAV_SPLIT=1 (--grav-split particle), GRAV_LEVELS=sum,
+#       GRAV_STENCIL=4 (--grav-stencil 4), EPSR (softening of the B2 direct sum in leaf cells, 0.1),
 #       FORCE=grad: prototype force = exact gradient of the booked energy term on the particle's
 #       leaf level, -grad(phi_CIC) + m grad(phi_self)/2, computed here in numpy from l.phi (the
 #       code's force is the centred difference of phi, CIC-interpolated)
@@ -30,7 +33,9 @@ run = _o.environ.get('CKPT_RUN', 'runs/be_500k_sph2_keep')
 cfg = json.load(open(_o.path.join(run, 'config.json'))); cfg.update(arch=ARCH, profile=False)
 if _o.environ.get('GRAV_LEVELS', 'nested') != 'nested':  # env GRAV_LEVELS=sum / sum-gradient
     cfg['grav_levels'] = _o.environ['GRAV_LEVELS']
-ck = _o.environ.get('CKPT_FILE') or sorted(glob.glob(_o.path.join(run, 'checkpoints', 'ckpt_*.npz')))[-1]
+cfg['grav_stencil'] = int(_o.environ.get('GRAV_STENCIL', cfg.get('grav_stencil', 2) or 2))   # env GRAV_STENCIL=4
+print('gravity difference stencil order:', cfg['grav_stencil'], flush=True)
+ck =_o.environ.get('CKPT_FILE') or sorted(glob.glob(_o.path.join(run, 'checkpoints', 'ckpt_*.npz')))[-1]
 print("checkpoint", ck, flush=True)
 sim = Simulation(cfg, state=dict(np.load(ck))); H = sim.H; g = sim.gas
 H.grav_split = _o.environ.get('GRAV_SPLIT', '0') == '1'      # env GRAV_SPLIT=1: --grav-split particle
@@ -182,6 +187,28 @@ for (name, b), s in groups.items():
     rh = x0[s] - cen; rh /= np.linalg.norm(rh, axis=1)[:, None] + 1e-30
     rerr = ((am - ar) * rh).sum(1) / np.linalg.norm(ar, axis=1)
     print(f"   {name:38s} {b[0]:3g}-{b[1]:<4g} {len(s):5d}   {np.median(err):.3f}     {np.percentile(err, 90):.3f}    {rerr.mean():+.4f}")
+
+# B2. radial bins around the core centre (shell-averaged inward force, mesh / direct)
+EPSR = float(_o.environ.get('EPSR', '0.1'))
+dxf = gm[len(H.levels) - 1][1]; rr = np.linalg.norm(x0 - cen, axis=1) / dxf
+rgroups = {}
+for b in [(0, 2), (2, 4), (4, 8), (8, 16), (16, 32), (32, 64)]:
+    s = idx[(rr[idx] >= b[0]) & (rr[idx] < b[1])]
+    if len(s):
+        rgroups[b] = rng.choice(s, min(NT, len(s)), replace=False)
+tg2 = np.unique(np.concatenate(list(rgroups.values())))[:NTMAX]
+tx.from_numpy(np.pad(x0[tg2], ((0, NTMAX - len(tg2)), (0, 0))))
+te.from_numpy(np.pad(EPSR * np.array([gm[k][1] for k in lv0[tg2]]), (0, NTMAX - len(tg2))))
+ta.fill(0); t1 = time.time(); direct(len(tg2), n, G); ti.sync()
+ad2 = ta.to_numpy()[:len(tg2)]; pos2 = {p: i for i, p in enumerate(tg2)}
+print(f"\nB2. radial bins around the core centre: direct sum softened {EPSR:g} leaf cells; finest cell {dxf:.4g} AU ({time.time()-t1:.0f} s)")
+print("   r [finest cells]   r [AU]            n    <a_in mesh>/<a_in direct> - 1   median |a - a_d|/|a_d|")
+for b, s in rgroups.items():
+    ii = np.array([pos2[p] for p in s]); am = a0[s]; ar = ad2[ii]
+    rh = x0[s] - cen; rh /= np.linalg.norm(rh, axis=1)[:, None] + 1e-30
+    ain_m = -(am * rh).sum(1); ain_d = -(ar * rh).sum(1)
+    err = np.linalg.norm(am - ar, axis=1) / np.linalg.norm(ar, axis=1)
+    print(f"   {b[0]:3g}-{b[1]:<4g}          {b[0]*dxf:.3f}-{b[1]*dxf:<7.3f}  {len(s):5d}    {ain_m.mean() / ain_d.mean() - 1:+.4f}                          {np.median(err):.4f}")
 
 if accs is not None:
     print("\n   force jump on entering a finer box: |a(child level) - a(parent level)| / |a| at the same point")

@@ -11,7 +11,7 @@
 #       SPH_NLIST=1 (--sph-nlist on), RADEVERY (radiation every N substeps),
 #       FASTRAD=1 (--fast-radiation), RADRTOL (--rad-rtol), GRAV_SPLIT=1 (--grav-split particle),
 #       FRESHGRAV=1 (all levels' potentials every substep), ONERUNG=1 (every particle on the
-#       finest rung: tests the hierarchical kicks), GRAV_LEVELS=sum (--grav-levels sum).  Prints an energy ledger per big step:
+#       finest rung: tests the hierarchical kicks), GRAV_LEVELS=sum (--grav-levels sum), GRAV_STENCIL=4 (--grav-stencil 4).  Prints an energy ledger per big step:
 #       gravity error (dEgrav + work of the gravity kicks) and the rest of dEtot
 #   python tools\t_core.py NBIG
 import os as _o, sys as _s
@@ -26,7 +26,9 @@ if _o.environ.get('EXACTROUND'):                                 # env EXACTROUN
     cfg['exact_rounding'] = _o.environ['EXACTROUND'] == '1'
 if _o.environ.get('GRAV_LEVELS'):                               # env GRAV_LEVELS=sum/nested
     cfg['grav_levels'] = _o.environ['GRAV_LEVELS']
-print('gravity levels:', cfg.get('grav_levels', 'nested'), flush=True)
+if _o.environ.get('GRAV_STENCIL'):                              # env GRAV_STENCIL=2/4: --grav-stencil
+    cfg['grav_stencil'] = int(_o.environ['GRAV_STENCIL'])
+print('gravity levels:', cfg.get('grav_levels', 'nested'), ' stencil order:', cfg.get('grav_stencil', 2), flush=True)
 print('exact rounding (directions, rescales in f64):', bool(cfg.get('exact_rounding', False)), flush=True)
 if _o.environ.get('CFLX'):                       # scale cfl and ff_frac (time-integration error test)
     cfg.update(cfl=cfg['cfl'] * float(_o.environ['CFLX']), ff_frac=cfg['ff_frac'] * float(_o.environ['CFLX']))
