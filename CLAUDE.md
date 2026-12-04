@@ -38,11 +38,17 @@ conversation until 1 Dec 2026; this file carries over what that conversation kne
 
 ## Running
 
-* New run (current recommended experimental setup):
-  `python -m starsim.run --particles 500000 --kinetic-pressure --kp-method sph --kp-split 0.0625 --cfl 0.15 --ff-frac 0.01 --max-levels 20 --out runs\be_500k_sph2`
+* New run: `python -m starsim.run --out runs\NAME`.  Since 4 Dec (owner's decision) the
+  defaults for a NEW run are the recommended setup: 500k particles, kinetic pressure above
+  1e-13 with SPH (--kp-split 0.0625, --sph-nlist on), cfl 0.25, ff-frac 0.0167, 20 levels,
+  --refine-jeans 16, --grav-stencil 4, --fast-radiation, --rad-rtol 1e-4.  The old
+  behaviour stays available by flag (--kinetic-pressure 0, --kp-method mesh, --grav-stencil
+  2, --refine-jeans 8, --fast-radiation off, --cfl 0.3 ...).
 * Resume: `python -m starsim.run --resume runs\NAME` (settings are stored in the run's
-  config.json; `--cfl`, `--ff-frac`, `--jeans-particles`, `--max-split`, `--kp-method`
-  can be changed on resume).  Keys while running: p pause, s snapshot, q save and quit.
+  config.json, and a run started before 4 Dec keeps its old settings - its missing keys
+  mean the old defaults; `--cfl`, `--ff-frac`, `--jeans-particles`, `--max-split`,
+  `--kp-method`, `--grav-stencil`, `--refine-jeans`, `--fast-radiation` can be changed on
+  resume and are then kept).  Keys while running: p pause, s snapshot, q save and quit.
 * Checkpoints: runs\NAME\checkpoints\ckpt_<step>.npz, **only the last three are kept**
   (copy one aside if you need a restart point, e.g. just before kinetic pressure starts).
 * Snapshots: runs\NAME\snapshots\snap_*.ssnp (u32 length + JSON header + arrays; reader
@@ -89,6 +95,8 @@ Run from the project root; all take `STARSIM_ARCH=cuda` to use the GPU (default 
   random|axis|node): CD2 1 - u^2/6, CD4 1 - O(u^4).
 * t_gpair.py, t_gravb.py, t_core.py take env GRAV_LEVELS=sum|sum-gradient (--grav-levels);
   t_core.py also prints momentum |sum m v|/sum m|v| and the core centre of mass per big step.
+* t_gravb.py env NADD: add that many levels on the core first (refinement test, B2);
+  t_core.py env REFINE_JEANS (cells per Jeans length, default 8).
 * t_gpair.py - reciprocity of the nested gravity between two particles (same level vs across
   a boundary; env NPAIR, GRAV_SPLIT; ~0.8 s per pair on the GPU).
 * t_gravb.py - gravity alone from a checkpoint (default: latest in _keep): net force,
@@ -190,6 +198,15 @@ Run from the project root; all take `STARSIM_ARCH=cuda` to use the GPU (default 
   gravity is 4-12% too weak inside ~2 AU of the first core (CD4 less so), and with CD4 the
   core contracts faster (rho_c +12% vs nested in 5 yr): the first core is under-resolved in
   gravity.  NEXT_STEPS "--grav-stencil 4 tested on the GPU".
+  4 Dec early: refinement test (t_gravb NADD, t_core REFINE_JEANS): with CD4 the core force
+  converges (deficit 8.6 -> 2.1 -> 0.5% at 12/13/14 levels) and so does the contraction
+  (+11/+34/+39% in 4 yr; CD2 at 12 levels +1%).  The run's first core at 12 levels was held
+  up by too-weak gravity.  Refinement stops at 14 levels (particle number: the peak test
+  needs 64 particles per 2x2x2 block).  Proposed, not yet done: a --refine-jeans flag and
+  resuming with --grav-stencil 4 --refine-jeans 16.  NEXT_STEPS "Refinement convergence".
+  4 Dec: --refine-jeans added and the recommended settings made the new-run defaults (owner).
+  Advice given: start a new run (runs\be_500k_v2) rather than continue be_500k_sph2, whose
+  whole first-core history was computed with too-weak central gravity.
 * GPU memory: the run crashed twice (3 Dec 01:15, 01:40) adding the 13th level -
   allocations above ~2.7 GB fail intermittently on this card.  The packed radiation
   solver is now sized to the thick levels (~190 MB less).  More savings listed in
@@ -203,7 +220,7 @@ Run from the project root; all take `STARSIM_ARCH=cuda` to use the GPU (default 
   SPH 10x faster.  With cfl 0.25 and the packed radiation solver the run does ~77 yr/h
   (tolerance 1e-4) or ~93 yr/h (1e-3) instead of 8.5.  Recommended to continue the run:
   `python -m starsim.run --resume runs\be_500k_sph2 --sph-nlist on --cfl 0.25 --ff-frac 0.0167 --fast-radiation --rad-rtol 1e-4`
-  (`--fast-radiation` is a per-invocation flag: give it on every resume.)  It was
+  (`--fast-radiation` is now stored in config.json once given.)  It was
   validated on 2 Dec (agrees with the default solver to 6e-6 when both are converged);
   an earlier note calling it buggy was wrong - the default solver is itself only
   reproducible to ~0.4% at its tolerance 1e-3 (CHANGELOG 2 Dec evening).

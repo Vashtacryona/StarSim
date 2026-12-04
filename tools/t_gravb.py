@@ -15,7 +15,8 @@
 #     Control: the same with the root level only.
 #   env CKPT_RUN, CKPT_FILE, STARSIM_ARCH=cuda, NT (targets per bin, 200), T (path yr, 0.4),
 #       PARTS (C, D; default CD), GRAV_SPLIT=1 (--grav-split particle), GRAV_LEVELS=sum,
-#       GRAV_STENCIL=4 (--grav-stencil 4), EPSR (softening of the B2 direct sum in leaf cells, 0.1),
+#       GRAV_STENCIL=4 (--grav-stencil 4), NADD (add this many levels around the core before
+#       measuring: resolution test of B2), EPSR (softening of the B2 direct sum in leaf cells, 0.1),
 #       FORCE=grad: prototype force = exact gradient of the booked energy term on the particle's
 #       leaf level, -grad(phi_CIC) + m grad(phi_self)/2, computed here in numpy from l.phi (the
 #       code's force is the centred difference of phi, CIC-interpolated)
@@ -38,6 +39,9 @@ print('gravity difference stencil order:', cfg['grav_stencil'], flush=True)
 ck =_o.environ.get('CKPT_FILE') or sorted(glob.glob(_o.path.join(run, 'checkpoints', 'ckpt_*.npz')))[-1]
 print("checkpoint", ck, flush=True)
 sim = Simulation(cfg, state=dict(np.load(ck))); H = sim.H; g = sim.gas
+for _i in range(int(_o.environ.get('NADD', '0'))):        # env NADD: extra refinement levels on the core
+    H.deposit(stats=False); H.add_level()
+    print(f"added level {len(H.levels) - 1}: cell {float(H.levels[-1].dx):.4g} AU", flush=True)
 H.grav_split = _o.environ.get('GRAV_SPLIT', '0') == '1'      # env GRAV_SPLIT=1: --grav-split particle
 print('gravity split by particle:', H.grav_split, ' levels summed:', H.grav_sum, flush=True)
 G = float(CodeUnits.G); EU = M_sun * (AU / yr) ** 2          # code energy unit -> erg

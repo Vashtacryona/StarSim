@@ -11,7 +11,8 @@
 #       SPH_NLIST=1 (--sph-nlist on), RADEVERY (radiation every N substeps),
 #       FASTRAD=1 (--fast-radiation), RADRTOL (--rad-rtol), GRAV_SPLIT=1 (--grav-split particle),
 #       FRESHGRAV=1 (all levels' potentials every substep), ONERUNG=1 (every particle on the
-#       finest rung: tests the hierarchical kicks), GRAV_LEVELS=sum (--grav-levels sum), GRAV_STENCIL=4 (--grav-stencil 4).  Prints an energy ledger per big step:
+#       finest rung: tests the hierarchical kicks), GRAV_LEVELS=sum (--grav-levels sum), GRAV_STENCIL=4 (--grav-stencil 4),
+#       REFINE_JEANS (cells per Jeans length that trigger a new level; run default 8).  Prints an energy ledger per big step:
 #       gravity error (dEgrav + work of the gravity kicks) and the rest of dEtot
 #   python tools\t_core.py NBIG
 import os as _o, sys as _s
@@ -28,7 +29,10 @@ if _o.environ.get('GRAV_LEVELS'):                               # env GRAV_LEVEL
     cfg['grav_levels'] = _o.environ['GRAV_LEVELS']
 if _o.environ.get('GRAV_STENCIL'):                              # env GRAV_STENCIL=2/4: --grav-stencil
     cfg['grav_stencil'] = int(_o.environ['GRAV_STENCIL'])
-print('gravity levels:', cfg.get('grav_levels', 'nested'), ' stencil order:', cfg.get('grav_stencil', 2), flush=True)
+if _o.environ.get('REFINE_JEANS'):                              # env REFINE_JEANS: --refine-jeans (cells per Jeans length)
+    cfg['refine_jeans'] = float(_o.environ['REFINE_JEANS'])
+print('gravity levels:', cfg.get('grav_levels', 'nested'), ' stencil order:', cfg.get('grav_stencil', 2),
+      ' refine_jeans:', cfg.get('refine_jeans', 8.0), flush=True)
 print('exact rounding (directions, rescales in f64):', bool(cfg.get('exact_rounding', False)), flush=True)
 if _o.environ.get('CFLX'):                       # scale cfl and ff_frac (time-integration error test)
     cfg.update(cfl=cfg['cfl'] * float(_o.environ['CFLX']), ff_frac=cfg['ff_frac'] * float(_o.environ['CFLX']))
@@ -154,7 +158,7 @@ for i in range(int(sys.argv[1]) if len(sys.argv) > 1 else 3):
     Rp = g.kp_Rp.to_numpy(); g.kp_Rp.from_numpy(np.zeros(5)); Ew, nkp = g.kp_energy()
     print(f"big {i} t={sim.t:.3f} dt={dt:.4f} yr substeps {sim.step-s0} wall {time.time()-t0:.0f}s "
           f"dEtot={d['Etot']-prev['Etot']:+.3e} (/|Egrav| {(d['Etot']-prev['Etot'])/abs(d['Egrav']):+.1e}) "
-          f"kpfix={sim.kp_fix:+.1e} n_kp={nkp} T_c={d['T_c']:.0f} rho_c={d['rho_max']:.3e}", flush=True)
+          f"kpfix={sim.kp_fix:+.1e} n_kp={nkp} T_c={d['T_c']:.0f} rho_c={d['rho_max']:.3e} levels={len(H.levels)}", flush=True)
     print(f"    parts / E_w: floors {Rp[0]/Ew:+.2e} edge+relax {Rp[1]/Ew:+.2e} switching {Rp[2]/Ew:+.2e}"
           f"   (PdV booked {Rp[3]/Ew:+.2e}, gravity work {Rp[4]/Ew:+.2e})", flush=True)
     # energy ledger: gravity's own balance = change of the booked Egrav (re-mesh jumps

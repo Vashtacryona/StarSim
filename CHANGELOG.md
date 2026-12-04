@@ -4,6 +4,43 @@ What changed, why, and how it was checked.  Newest first.  Status: **default** (
 every run), **opt-in** (needs a flag), **test only**.  Details and numbers are in
 NEXT_STEPS.md under the same dates; the owner's requirements are in PRINCIPLES.md.
 
+## 4 Dec 2026 - `--refine-jeans`; recommended settings are now the new-run defaults
+
+* What: --refine-jeans CELLS (new runs and resume; stored in config.json).  New-run
+  defaults (owner's decision, 4 Dec, overriding the opt-in rule for these): particles
+  500000, max levels 20, kinetic pressure at 1e-13 with --kp-method sph, --kp-split 0.0625,
+  --sph-nlist on, cfl 0.25, ff-frac 0.0167, --rad-rtol 1e-4, --fast-radiation (now stored in
+  config.json, `--fast-radiation off` to disable), --grav-stencil 4 (2 if --grav-levels is not
+  nested), --refine-jeans 16.  Runs started before keep their settings on resume (missing
+  config keys mean the old defaults).  Old behaviour by flag.
+* Why: the settings recommended after the tests of 2-4 Dec (NEXT_STEPS "Refinement
+  convergence", "Speed profile", --fast-radiation validation).
+* Check (GPU): new run with no flags - config.json and start-up lines show every setting;
+  ran 9 min to 0.64 t_ff, Etot flat (-3.4830e41 +- 2e37).  The early collapse is ~3x slower
+  per simulated year than be_500k_sph2 (5 levels vs 2 at 0.6 t_ff: the threshold 16 adds
+  levels earlier).  Resume of a copy of be_500k_sph2 ckpt 33146 with --grav-stencil 4
+  --refine-jeans 16 --fast-radiation: adds levels 12-13 at once, runs a big step, the three
+  settings are written to its config.json.  `--help` parses.
+  Not validated: cfl 0.25 / ff 0.0167, stencil 4 and refine 16 before switch-on (tested in
+  the core phase only); the first new run is that test (watch Etot and the switch-on).
+* Status: default for new runs.
+
+## 4 Dec 2026 (early) - refinement convergence of the first core (test only)
+
+* What: t_gravb env NADD (extra levels on the core), t_core env REFINE_JEANS and a `levels=`
+  field per big step.  No change in starsim/.
+* Why: --grav-stencil 4 showed the core gravity 4-12% too weak; does it converge with
+  finer levels, and does the core evolution?
+* Check (GPU, CD4): B2 force deficit inside 0.45 AU -8.6% (12 levels) -> -2.1% (13) ->
+  -0.5% (14), ~4x per level.  t_core 10 big steps from 31371: compression in 4 yr +11%
+  (12 levels), +34% (13), +39% (14), CD2 at 12 levels +1%; T_c on the adiabat.  Refine
+  16/32/48 all stop at 14 levels: the refinement test needs blocks of >= 64 particles and
+  the centre has ~80 particles within 0.11 AU.  Energy drift 3-8e37 erg/yr (CD2: 1.1e38).
+  No memory failure at 14 levels; ~30% slower per simulated year.
+* Status: test only.  Finding: the first-core evolution of be_500k_sph2 at 12 levels was
+  not converged in gravity; proposed: --grav-stencil 4 with refine threshold 16 (needs a
+  --refine-jeans flag, added the same day).  NEXT_STEPS "Refinement convergence".
+
 ## 3 Dec 2026 (night) - `--grav-stencil 4` (opt-in); t_gravb radial bins (B2)
 
 * What: --grav-stencil {2,4} (default 2): 4th-order antisymmetric difference (2/3, -1/12) for

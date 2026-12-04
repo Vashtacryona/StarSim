@@ -61,8 +61,14 @@ MHD, sink particles and the accelerated fusion clock are the next stages.
 ## Running a simulation
 
 ```
-python -m starsim.run --preset bonnor_ebert --particles 400000 --grid 64 --out runs\be1
+python -m starsim.run --out runs\be1
 ```
+
+Since 4 Dec 2026 a new run uses the recommended settings without any flags: a 1 M☉
+Bonnor-Ebert sphere with 500,000 particles, kinetic pressure (SPH) above 1e-13 g/cm³,
+4th-order gravity field, a new refinement level below 16 cells per Jeans length, the
+packed radiation solver at tolerance 1e-4, cfl 0.25 (CHANGELOG.md, 4 Dec).  Every
+setting can still be given by flag; a resumed run keeps the settings it was started with.
 
 * `--list-presets` shows all presets; `--preset-args "{\"mass\": 2, \"beta\": 0.02}"`
   changes their physical parameters (mass in M☉, temperature in K, β = rotational

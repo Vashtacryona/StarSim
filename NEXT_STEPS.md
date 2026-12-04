@@ -1035,3 +1035,77 @@ Conclusions
   threshold) and repeat B2 / t_core to see whether the core converges.
 * Remaining energy error: the 2-cell face band (+1.35 of its own dEgrav) and level
   crossings.
+
+## Refinement convergence of the first core (3-4 Dec, GPU, ckpt 33146 / 31371, CD4)
+
+Test tools (not in starsim/): t_gravb env NADD (extra levels added on the core before the
+tests), t_core env REFINE_JEANS (cfg refine_jeans, default 8; there is no CLI flag yet) and
+a `levels=` field on each big-step line.  All with --grav-stencil 4, nested.
+
+B2, inward force mesh vs direct sum (0.1-cell softening), ckpt 33146
+(t_gravb_33146_cd4{,_add1,_add2}.txt), at the same physical radii:
+    r [AU]        12 levels (0.226 AU)   13 levels (0.113)   14 levels (0.056)
+    0-0.11        (-8.6% over 0-0.45)    (-2.7% over 0-0.23)  -1.0%
+    0.23-0.45     -8.6%                   -2.1%                -0.5%
+    0.45-0.9      -5.7%                   -1.4%                -0.3%
+    0.9-1.8       -3.3%                   -0.75%               -0.1%
+    1.8-3.6       -0.7%                   -0.09%               +0.1%
+  ~4x smaller per halving of the cell: a resolution error that converges as expected.  At
+  14 levels the core gravity is right to ~1%.
+
+t_core, 10 big steps from ckpt 31371 (t_core_31371_{nested10,cd4,cd4_rj12,cd4_rj16,
+cd4_rj32,cd4_rj48}.txt), values ~4.0 yr after the start:
+    run                     levels  rho_c start -> at 4 yr   T_c at 4 yr   wall per sim. yr
+    CD2, refine 8           12      1.899 -> 1.921e-9 (+1%)    906 K          5.6 min
+    CD4, refine 8           12      1.908 -> 2.127e-9 (+11%)   943 K          5.5 min
+    CD4, refine 12          13      2.085 -> 2.80e-9  (+34%)   1027 K         5.6 min
+    CD4, refine 16/32/48    14      2.085 -> 2.89e-9  (+39%)   1047 K         7.4 min
+  (The rho_c estimate itself depends on the finest cells: 2.085 vs 1.908 at the same instant.)
+  * The contraction converges: the step 12 -> 13 levels changes the 4-yr compression by
+    ~23 points, 13 -> 14 by ~5 (again ~4x).  T_c follows the adiabat of the compression
+    (gamma 7/5: 1008 K for 13 levels, 1025 K for 14; observed 2% above).
+  * Refine 16, 32 and 48 all end at 14 levels and are the same run (rho_c identical to 4
+    digits for 16 and 32).  Refinement stops at 14 because of particle number, not the
+    threshold: maybe_refine reads the peak from 2x2x2-cell blocks with >= 64 particles
+    (smooth_peak), falling back to cells with >= n_min = 8.  At ckpt 31371 there are 79
+    particles within 0.113 AU of the peak (core particles 2.5e-7 M_sun), i.e. ~20 per
+    block and ~2-3 per cell at 0.056 AU, so neither test finds a peak and no level is
+    added.  The SPH kernel (64 neighbours) reaches ~0.1 AU there, ~2 cells of level 13: the
+    gravity grid is already finer than the gas.  A 15-level test is not meaningful with
+    this particle number.
+  * The contraction is not a settling: dEkin grows every step (+2.6e40 erg in step 9 at 14
+    levels vs +2.3e39 for CD2), the gravity work per step rises 3e39 -> 4.3e40 erg.  The core
+    is still adjusting at the end of the test (~3 t_ff); whether it finds a new equilibrium,
+    and how much of this is the sudden change of gravity at the restart, is not known.
+  * Energy: dEtot -3.5e37 (13 levels), -8.3e37 / -4.0e37 / -3.0e37 erg/yr (14 levels, refine
+    16/32/48), vs -1.12e38 for CD2 at 12 levels, while the gravity work per step is ~5-7x
+    larger.  The gravity error alternates in sign, ~0.2-0.4% of the gravity work per step.
+    The rest is unchanged (~-2e37 per step).
+  * Memory: 14 levels with SPH list and packed radiation ran in t_core without failures.
+    Speed: ~8 sim. yr per wall hour at 14 levels in t_core (shorter time steps), ~11 at 12.
+
+Conclusions
+* The first-core evolution in be_500k_sph2 since rho_c ~1e-9 (12 levels, CD2) is not
+  converged: the core was held up by central gravity 4-12% too weak, and contracts ~30x
+  faster once gravity is resolved.  rho_c(t), T_c(t) of that stretch should not be quoted.
+* CD4 + refinement to the particle limit (14 levels here) converges the force to ~1% and the
+  contraction to ~5 points of 39% in 4 yr.  Proposed for the continued run: --grav-stencil 4
+  plus a refinement threshold of 16 (needs a --refine-jeans flag; a threshold above ~16
+  changes nothing at this particle number).
+* Next limit is particle resolution in the centre (~80 particles within 0.11 AU); further
+  convergence needs more particles there (splitting), not more levels.
+
+## New-run defaults (4 Dec) and continue-vs-restart
+* Defaults for new runs are now the recommended setup (CHANGELOG 4 Dec).  First test of a
+  new run with them (9 min, scratch): at 0.6 t_ff 5 levels vs 2 in be_500k_sph2, ~3x slower
+  per simulated year (be_500k_sph2 reached switch-on, step 3271, after 20 min of wall time;
+  expect ~1 h now, not measured).  rho_c at the same time 9.5e-18 vs 3.6e-18 (finer peak
+  estimate; GPU runs are not reproducible anyway).  Etot flat.
+* Advice: start a new run (runs\be_500k_v2) instead of continuing be_500k_sph2.  The whole
+  first-core phase of be_500k_sph2 ran at refine 8 with the CD2 stencil, i.e. the core always
+  had its central gravity 4-12% too weak; its state at 2e-9 g/cm^3 is a too-loose core, and
+  a resume would start with the transient seen in t_core.  The cost of redoing the collapse
+  to switch-on is small; the core phase is the long part either way.
+* Watch in the new run: Etot (should fall slowly, ~-4e35..-1e36 per substep as before),
+  number of levels in the core (particle-limited; 15+ levels approach the ~2.7 GB limit on
+  the GTX 1050, t_mem), T_c vs the code's adiabat.

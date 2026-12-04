@@ -510,27 +510,32 @@ class Simulation:
 def default_config(a):
     return dict(preset=a.preset, preset_args=json.loads(a.preset_args), particles=a.particles, grid=a.grid,
                 box_AU=None, arch=a.arch, sigma=2e-15, z_rot=5.0, Z=0.02, zeta_cr=a.zeta_cr,
-                radiation=not a.no_radiation, cfl=a.cfl or 0.3, ff_frac=a.ff_frac or 0.02, snap_dlogrho=0.05, snap_dt_ff=0.02, snap_wall_min=10,
+                radiation=not a.no_radiation, cfl=a.cfl or 0.25, ff_frac=a.ff_frac or 0.0167, snap_dlogrho=0.05, snap_dt_ff=0.02, snap_wall_min=10,
                 ckpt_min=a.ckpt_min if a.ckpt_min is not None else 20.0, max_hours=a.max_hours if a.max_hours is not None else 12.0, seed=a.seed, jeans_cells=4.0, T_bg=a.t_bg,
-                max_levels=a.max_levels if a.max_levels is not None else 12, refine_jeans=8.0, n_min=8, profile=a.profile,
+                max_levels=a.max_levels if a.max_levels is not None else 20,
+                refine_jeans=a.refine_jeans if a.refine_jeans is not None else 16.0, n_min=8, profile=a.profile,
                 rad_fp64=a.rad_fp64, rad_every=a.rad_every, rad_solver=a.rad_solver,
                 hts=not a.no_hts, max_rung=a.max_rung,
                 split=not a.no_split, split_factor=a.split_factor,
                 jeans_particles=a.jeans_particles if a.jeans_particles is not None else 1000.0,
                 max_split=a.max_split if a.max_split is not None else 256.0,
-                coll_f=a.low_conduction or 0.0, kp_rho=a.kinetic_pressure or 0.0,
-                kp_split=a.kp_split or 0.0, kp_method=a.kp_method or "mesh", kp_ngb=a.kp_ngb or 64,
-                sph_nlist=a.sph_nlist == "on", sph_relax=a.sph_relax if a.sph_relax is not None else 3,
-                rad_rtol=a.rad_rtol if a.rad_rtol is not None else 1e-3,
+                coll_f=a.low_conduction or 0.0,
+                kp_rho=a.kinetic_pressure if a.kinetic_pressure is not None else 1e-13,
+                kp_split=a.kp_split if a.kp_split is not None else 0.0625,
+                kp_method=a.kp_method or "sph", kp_ngb=a.kp_ngb or 64,
+                sph_nlist=a.sph_nlist != "off", sph_relax=a.sph_relax if a.sph_relax is not None else 3,
+                rad_rtol=a.rad_rtol if a.rad_rtol is not None else 1e-4,
+                fast_radiation=a.fast_radiation != "off",
                 grav_split=a.grav_split or "cell", exact_rounding=a.exact_rounding == "on",
-                grav_levels=a.grav_levels or "nested", grav_stencil=a.grav_stencil or 2)
+                grav_levels=a.grav_levels or "nested",
+                grav_stencil=a.grav_stencil or (4 if (a.grav_levels or "nested") == "nested" else 2))
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--preset", default="bonnor_ebert", choices=sorted(P.PRESETS))
     ap.add_argument("--preset-args", default="{}", help='JSON, e.g. {"mass": 2, "beta": 0.02}')
-    ap.add_argument("--particles", type=int, default=200000)
+    ap.add_argument("--particles", type=int, default=500000)
     ap.add_argument("--grid", type=int, default=64)
     ap.add_argument("--arch", default="cuda", help="cuda (NVIDIA), vulkan or cpu")
     ap.add_argument("--zeta-cr", type=float, default=3e-17, help="cosmic-ray ionisation rate [1/s]")
@@ -539,7 +544,13 @@ def main(argv=None):
                     help="temperature of the radiation bathing the box [K]; 2.725 = CMB only (isolated). "
                          "~8-10 mimics the dust heating of the interstellar radiation field")
     ap.add_argument("--max-levels", type=int, default=None,
-                    help="maximum number of nested refinement levels; default 12")
+                    help="maximum number of nested refinement levels; default 20 (12 before 4 Dec)")
+    ap.add_argument("--refine-jeans", type=float, default=None, metavar="CELLS",
+                    help="add a refinement level when the Jeans length at the finest density peak spans "
+                         "fewer than CELLS finest cells.  Default 16 for new runs (8 before 4 Dec: the "
+                         "first core's central gravity was then 4-12%% too weak and it contracted far too "
+                         "slowly, NEXT_STEPS 'Refinement convergence').  Refinement also stops where the "
+                         "peak no longer holds 64 particles per 2x2x2 cells.  Can be changed when resuming")
     ap.add_argument("--ckpt-min", type=float, default=None,
                     help="minutes of wall-clock time between checkpoints (default 20; can be changed on --resume)")
     ap.add_argument("--max-hours", type=float, default=None,
@@ -562,32 +573,34 @@ def main(argv=None):
                     help="lightest particle allowed: starting mass / this; default 256; can be changed "
                          "when resuming")
     ap.add_argument("--kinetic-pressure", type=float, nargs="?", const=1e-13, default=None, metavar="RHO",
-                    help="kinetic-pressure mode for gas denser than RHO g/cm^3 (default 1e-13): particles move "
+                    help="kinetic-pressure mode for gas denser than RHO g/cm^3 (new runs: on at 1e-13; "
+                         "--kinetic-pressure 0 for pure DSMC everywhere): particles move "
                          "with their bulk velocity; their random velocities give the pressure through the mesh "
                          "(no equation of state) and no longer carry heat between particles.  Kept by the "
                          "run once set; --kinetic-pressure 0 switches it off")
     ap.add_argument("--cfl", type=float, default=None,
-                    help="Courant factor of the time steps (default 0.3); smaller = more accurate energy "
+                    help="Courant factor of the time steps (default 0.25; 0.3 before 4 Dec); smaller = more accurate energy "
                          "in a deep collapse, proportionally slower; can be changed when resuming")
     ap.add_argument("--ff-frac", type=float, default=None,
-                    help="time step limit as a fraction of the local free-fall time (default 0.02); "
+                    help="time step limit as a fraction of the local free-fall time (default 0.0167; 0.02 "
+                         "before 4 Dec); "
                          "can be changed when resuming")
     ap.add_argument("--kp-split", type=float, default=None, metavar="F",
                     help="with --kinetic-pressure: split particles in the kinetic-pressure gas down to F x the "
-                         "starting particle mass (e.g. 0.0625), so the core's pressure profile is resolved; "
+                         "starting particle mass (default 0.0625 for new runs; 0 = off), so the core's pressure profile is resolved; "
                          "kept by the run once set; 0 switches it off")
     ap.add_argument("--kp-method", choices=["mesh", "mesh-checked", "sph"], default=None,
                     help="with --kinetic-pressure: how the pressure of the particles' random motion is measured. "
-                         "mesh (default, the original): on the refinement grids - imprints the grid (jets along "
+                         "sph (default for new runs since 4 Dec): among ~--kp-ngb nearest neighbours, pair forces, "
+                         "no grid.  mesh (the original): on the refinement grids - imprints the grid (jets along "
                          "the axes, energy drift); mesh-checked: grids, but only cells with enough particles, "
-                         "smoothed stencil (test only); sph: among ~--kp-ngb nearest neighbours, pair forces, "
-                         "no grid (experimental, recommended).  Kept by the run once set")
+                         "smoothed stencil (test only).  Kept by the run once set")
     ap.add_argument("--kp-ngb", type=int, default=None,
                     help="with --kp-method sph: neighbours inside a particle's kernel (default 64)")
     ap.add_argument("--sph-nlist", choices=["on", "off"], default=None,
                     help="with --kp-method sph: find the neighbours once per evaluation and keep them in a "
-                         "list for the density and force passes (same pairs, same results up to round-off; "
-                         "experimental speed-up, default off).  Kept by the run once set; can be changed "
+                         "list for the density and force passes (same pairs, same results up to round-off, "
+                         "tools/t_nlist.py; default on for new runs since 4 Dec).  Kept by the run once set; can be changed "
                          "when resuming")
     ap.add_argument("--sph-relax", type=int, default=None, metavar="N",
                     help="with --kp-method sph: passes that adjust each smoothing length towards --kp-ngb "
@@ -602,10 +615,12 @@ def main(argv=None):
                     help="particle capacity for splitting, as a multiple of --particles; default 3")
     ap.add_argument("--safe", action="store_true",
                     help="(now the default; kept so older commands still work)")
-    ap.add_argument("--fast-radiation", action="store_true",
+    ap.add_argument("--fast-radiation", nargs="?", const="on", choices=["on", "off"], default=None,
                     help="radiation solver with all thick levels in one set of arrays (radpack.py): "
-                         "same results, far fewer GPU launches and waits.  Check it first with "
-                         "python -m starsim.radbench <run> --compare")
+                         "same results, far fewer GPU launches and waits (validated 2 Dec; "
+                         "python -m starsim.radbench <run> --compare).  On by default for new runs since "
+                         "4 Dec and kept by the run; older runs need it given once on resume (then kept); "
+                         "--fast-radiation off for the default solver")
     ap.add_argument("--robust-dt", action="store_true",
                     help="Courant time step from the gas (largest cell bulk speed + sound speed) instead "
                          "of the fastest single particle; can be switched on when resuming")
@@ -618,7 +633,7 @@ def main(argv=None):
                     help="hierarchical time steps: coarsest step at most 2^this x the finest; default 6")
     ap.add_argument("--rad-rtol", type=float, default=None,
                     help="convergence tolerance of the implicit radiation solve (largest relative residual; "
-                         "default 1e-3).  At 1e-3 the gas-radiation exchange of a solve is off by ~0.5-0.9%% "
+                         "default 1e-4 for new runs since 4 Dec, 1e-3 before).  At 1e-3 the gas-radiation exchange of a solve is off by ~0.5-0.9%% "
                          "and not reproducible to better than ~0.4%%; 1e-4: ~0.1%% (twice the iterations).  "
                          "With --fast-radiation, 1e-4 is still faster than the default solver at 1e-3.  "
                          "Kept by the run once set; can be changed when resuming")
@@ -631,10 +646,10 @@ def main(argv=None):
                          "every level.  Kept by the run once set; can be changed when resuming (the change "
                          "of the measured Egrav is booked like a re-mesh)")
     ap.add_argument("--grav-stencil", type=int, choices=[2, 4], default=None,
-                    help="difference stencil of the gravity field on each level.  2 (default, the "
-                         "original): centred 2nd order; its CIC-read force does 1 - (k dx)^2/6 of the work "
+                    help="difference stencil of the gravity field on each level.  4 is the default for new "
+                         "runs since 4 Dec (with --grav-levels nested).  2 (the original): centred 2nd order; its CIC-read force does 1 - (k dx)^2/6 of the work "
                          "the booked Egrav needs, the main cause of the Etot drift (~1%% of the gravity "
-                         "work, tools/t_stencil.py).  4 (experimental): 4th order (2/3, -1/12) away from "
+                         "work, tools/t_stencil.py).  4: 4th order (2/3, -1/12) away from "
                          "box faces (2nd order within 2 cells of a face); --grav-levels nested only.  Egrav "
                          "is unchanged, so it can be switched freely when resuming")
     ap.add_argument("--grav-levels", choices=["nested", "sum", "sum-gradient"], default=None,
@@ -698,6 +713,8 @@ def main(argv=None):
         gl_old = cfg.get("grav_levels", "nested") or "nested"
         if a.grav_levels is not None: cfg["grav_levels"] = a.grav_levels
         if a.grav_stencil is not None: cfg["grav_stencil"] = a.grav_stencil
+        if a.refine_jeans is not None: cfg["refine_jeans"] = a.refine_jeans
+        if a.fast_radiation is not None: cfg["fast_radiation"] = a.fast_radiation == "on"
         if a.cfl is not None: cfg["cfl"] = a.cfl
         if a.ff_frac is not None: cfg["ff_frac"] = a.ff_frac
         if a.split: cfg["split_factor"] = a.split_factor
@@ -740,7 +757,7 @@ def main(argv=None):
     _grid.Mesh.rtol = rr                       # used by both radiation solvers (levs[0].rtol)
     if rr != 1e-3:
         print(f"radiation solve tolerance {rr:g} (default 1e-3)")
-    sim.H.fast_radiation = bool(a.fast_radiation)
+    sim.H.fast_radiation = bool(cfg.get("fast_radiation", False))   # runs before 4 Dec: off unless given
     gs = cfg.get("grav_split", "cell") or "cell"
     sim.H.grav_split = gs == "particle"
     if a.resume and gs != gs_old:
@@ -764,7 +781,9 @@ def main(argv=None):
     if sim.H.grav_sum:
         print(f"gravity: levels summed, reciprocal between levels (--grav-levels {cfg['grav_levels']}, experimental)")
     if sim.gas.grav_stencil == 4:
-        print("gravity: 4th-order difference stencil (--grav-stencil 4, experimental)")
+        print("gravity: 4th-order difference stencil (--grav-stencil 4)")
+    if float(cfg.get("refine_jeans", 8.0)) != 8.0:
+        print(f"refinement: a new level below {float(cfg['refine_jeans']):g} finest cells per Jeans length")
     if sim.H.grav_split:
         print("gravity: box mass split by particle (--grav-split particle, experimental)")
     if sim.gas.exact_rounding:
@@ -800,7 +819,7 @@ def main(argv=None):
               f"pressure measured {'among ' + str(sim.H.kp_ngb) + ' nearest neighbours (SPH)' if meth == 'sph' else 'on the grids (' + meth + ')'}")
     if a.robust_dt:
         print("time steps from the gas's bulk + sound speed (robust against single fast particles)")
-    if a.fast_radiation:
+    if sim.H.fast_radiation:
         print("fast radiation solver (all thick levels in one set of arrays)")
     if a.experimental_fast:
         print("experimental speed-ups on (device-side solver scalars, partial statistics)")
