@@ -82,6 +82,11 @@ class Hierarchy:
         # levels whose step ends, Newton early exit), which produced NaNs on the GPU
         self.safe_mode = True
         self.fast_radiation = False
+        # packed solver options (opt-in, 5 Dec; only with fast_radiation): CG with two
+        # kernels per iteration; multigrid preconditioner (sweeps, coarsest sweeps, damping)
+        self.rad_fused = False
+        self.rad_precond = "jacobi"
+        self.rad_mg = (1, 8, 0.8)
         self.robust_dt = False
         # kinetic-pressure mode for dense gas (off unless set by the run)
         self.kp_on = False
@@ -552,13 +557,18 @@ class Hierarchy:
             from .radpack import PackedSolver
             from . import grid as _g
             ps = getattr(self, "_packed", None)
+            opts = dict(fused=self.rad_fused, precond=self.rad_precond,
+                        mg_sweeps=self.rad_mg[0], mg_coarse=self.rad_mg[1], mg_omega=self.rad_mg[2])
+            want = (self.rad_fused, self.rad_precond, tuple(self.rad_mg))
+            if ps is not None and (ps.fused, ps.precond, (ps.mg_sweeps, ps.mg_coarse, ps.mg_omega)) != want:
+                ps.release(); ps = self._packed = None       # solver options changed
             if ps is None or ps.L < len(levs):
                 # arrays for the thick levels plus two more; rebuilt (old ones freed) when
                 # more levels become thick.  (Sized for all max_levels until 3 Dec: ~290 MB
                 # at 20 levels, after which the next refinement level failed to allocate.)
                 if ps is not None:
                     ps.release()
-                ps = self._packed = PackedSolver(self.N, len(levs) + 2, _g.RAD_FP)
+                ps = self._packed = PackedSolver(self.N, len(levs) + 2, _g.RAD_FP, **opts)
             return ps.solve(self, levs, dts, maxit=maxit, check=check)
         if not hasattr(self, "_S"):
             self._S = ti.field(ti.f64, 8)

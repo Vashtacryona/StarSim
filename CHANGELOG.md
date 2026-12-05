@@ -4,6 +4,32 @@ What changed, why, and how it was checked.  Newest first.  Status: **default** (
 every run), **opt-in** (needs a flag), **test only**.  Details and numbers are in
 NEXT_STEPS.md under the same dates; the owner's requirements are in PRINCIPLES.md.
 
+## 5 Dec 2026 - packed radiation solver: `--rad-fused`, `--rad-precond mg` (both opt-in)
+
+* What: two options for the packed radiation solver (--fast-radiation), stored in
+  config.json, can be set on resume, off by default.
+  `--rad-fused on`: the CG iteration in two kernels (direction + matrix-vector product +
+  p.Ap; update) instead of four; the scalars in 0-D fields, alpha and beta computed once
+  per iteration by one thread.  `--rad-precond mg`: a multigrid V-cycle per level
+  (aggregation, Galerkin coarse operators, damped Jacobi 1+1 sweeps, 8 on the 4^3 grid;
+  all levels in one launch; symmetric, so CG stays CG) instead of the diagonal.  Same
+  equations, same convergence test.  tools/t_radfuse.py (new), tools/bench_gpu.py (env
+  RADFUSED, RADPREC, MG; GPU time per task), tools/bench_vast.sh (fused case added).
+* Why: the overhead study (NEXT_STEPS "Where a substep's time goes", options 1 and 2).
+* Check (GTX 1050, fhc_100k ckpt 28838, NEXT_STEPS "Packed radiation: fused CG and
+  multigrid tested"): t_radfuse stage 1 (tol 1e-6, round-off): fused vs original E 7.8e-9,
+  q 4.1e-7 (original twice: 6.1e-9, 2.8e-6) PASS; fused+mg vs mg PASS.  Stage 2 against a
+  converged reference: all variants PASS; mg 4.5x (1e-4) / 12x (1e-3) fewer iterations, and
+  7x / 3x more accurate at the same tolerance.  Whole run (bench_gpu, one big step):
+  original 1180 ms per substep, fused 1167 (task launches 5148 -> 2974), mg 2003, both 1905.
+  In the run mg saves only ~1.7x iterations and costs ~4x per iteration (~75 GPU tasks per
+  V-cycle): slower on this card.  An error found and fixed while testing: sums with
+  `S[i] += ...` into an array element are not reduced per thread block by Taichi (8x
+  slower; the first fused version was 2.6x slower than the original).
+* Status: opt-in, experimental.  Fused: correct, ~1% faster on the 1050, 42% fewer
+  launches - to be measured on a fast GPU (bench_vast.sh).  mg: correct, not recommended
+  (slower in the run).
+
 ## 5 Dec 2026 - rented-GPU tools (test only); second-collapse notes; sink proposal
 
 * What: tools/bench_gpu.py (GPU/driver/Taichi/CuPy checks, launch and wait costs, one

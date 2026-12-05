@@ -3,6 +3,7 @@
 #   env CKPT_RUN   run folder with config.json (default runs/fhc_100k_keep)
 #       CKPT_FILE  checkpoint (default: newest .npz in CKPT_RUN or CKPT_RUN/checkpoints)
 #       STARSIM_ARCH (default cuda), KPROF=1 Taichi kernel profiler (GPU-busy fraction)
+#       RADFUSED=1, RADPREC=mg (packed radiation options, default: as config.json), MG=s,c,omega
 # 1. environment: GPU, driver, Taichi, CuPy FFT against numpy (must agree)
 # 2. fixed costs: launching an empty kernel, waiting for a number from the GPU
 # 3. from the checkpoint, set up like starsim/run.py (kinetic pressure, SPH list, packed
@@ -87,6 +88,10 @@ H.safe_mode = True
 from starsim import grid as _grid
 _grid.Mesh.rtol = float(cfg.get('rad_rtol', 1e-3) or 1e-3)
 H.fast_radiation = bool(cfg.get('fast_radiation', False))
+H.rad_fused = _o.environ.get('RADFUSED', '1' if cfg.get('rad_fused') else '0') == '1'
+H.rad_precond = _o.environ.get('RADPREC', cfg.get('rad_precond', 'jacobi') or 'jacobi')
+if 'MG' in _o.environ:
+    _m = _o.environ['MG'].split(','); H.rad_mg = (int(_m[0]), int(_m[1]), float(_m[2]))
 kr = float(cfg.get('kp_rho', 0) or 0)
 if kr > 0:                                           # as run.py main()
     H.kp_on = True; H.kp_rho_on = kr; H.kp_rho_off = kr / 3.0; H.kp_relax = float(cfg.get('kp_relax', 3.0))
@@ -98,7 +103,7 @@ if kr > 0:                                           # as run.py main()
     H.sph_relax = int(cfg.get('sph_relax', 3))
     sim._locals_ok = False
 print(f"levels {len(H.levels)}, particles {g.n[None]}, finest cell {H.finest.dx:.3g} AU, "
-      f"fast radiation {H.fast_radiation}, SPH list {getattr(H, 'sph_nlist', False)}, "
+      f"fast radiation {H.fast_radiation} (fused {H.rad_fused}, precond {H.rad_precond}), SPH list {getattr(H, 'sph_nlist', False)}, "
       f"stencil {g.grav_stencil}", flush=True)
 
 _report = sim.prof.report                    # advance() prints and resets it every 50 substeps:
@@ -127,6 +132,12 @@ for i in range(NBIG + 1):
               f"at {1e6 * t_launch:.0f} us each that is {len(recs) * t_launch / wall * 100:.0f}% of the wall time", flush=True)
         for nm, c in sorted(cnt.items(), key=lambda kv: -kv[1])[:12]:
             print(f"      {c / max(ns, 1):8.0f} per substep  {nm[:90]}", flush=True)
+        tms = {}
+        for r in recs:
+            tms[r.name] = tms.get(r.name, 0.0) + r.kernel_time
+        print("   GPU time by task (ms per substep):", flush=True)
+        for nm, tt in sorted(tms.items(), key=lambda kv: -kv[1])[:15]:
+            print(f"      {tt / max(ns, 1):8.1f} ms  {cnt[nm] / max(ns, 1):6.0f} launches  {nm[:80]}", flush=True)
         if i > 0:
             rows_launch = len(recs) / max(ns, 1)
     print(_report(), flush=True)

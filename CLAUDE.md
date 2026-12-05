@@ -110,6 +110,9 @@ Run from the project root; all take `STARSIM_ARCH=cuda` to use the GPU (default 
 * t_core.py, t_speed.py, t_grid.py take env SPH_NLIST=1; t_core.py also SPH_RELAX,
   RADEVERY, CFLX, EXACTROUND, FRESHGRAV, ONERUNG=1 (every particle on the finest rung).
 * PowerShell `*>` writes UTF-16 files: read them with `iconv -f UTF-16` in bash.
+* t_radfuse.py - packed solver options (--rad-fused, --rad-precond mg) against the original
+  from one state: round-off check at 1e-6, accuracy vs a converged reference, speed
+  (env RADRTOL, MG, VARIANTS, STAGE1, NREP).  bench_gpu.py takes RADFUSED=1, RADPREC=mg.
 * t_radcmp.py - radiation step from one state: default solver twice and packed
   (--fast-radiation) several times, then both at tolerances 1e-3/1e-4/1e-5 against a
   1e-6 reference.  t_radop.py - both solvers' operators and CG reductions compared.
@@ -212,6 +215,11 @@ Run from the project root; all take `STARSIM_ARCH=cuda` to use the GPU (default 
   Etot rose +3.7e41 erg after refinement hit the 20-level cap (second core gravity 11% too
   weak at its centre).  Following the second core runs at ~0.01 yr/h.  NEXT_STEPS "Second
   collapse in fhc_100k"; checkpoints 28838 and 40862 in runs\fhc_100k_keep.
+* 5 Dec: `--rad-fused on` and `--rad-precond mg` (opt-in, packed radiation).  Both give
+  the original's results (round-off / tolerance).  On the 1050: fused ~1% faster, 42% fewer
+  GPU launches (for fast GPUs: measure on the rental); mg 1.7x slower in the run (fewer
+  iterations but ~4x cost each) - not recommended.  NEXT_STEPS "Packed radiation: fused CG
+  and multigrid tested".
 * GPU memory: the run crashed twice (3 Dec 01:15, 01:40) adding the 13th level -
   allocations above ~2.7 GB fail intermittently on this card.  The packed radiation
   solver is now sized to the thick levels (~190 MB less).  More savings listed in

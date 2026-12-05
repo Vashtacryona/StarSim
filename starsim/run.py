@@ -526,6 +526,8 @@ def default_config(a):
                 sph_nlist=a.sph_nlist != "off", sph_relax=a.sph_relax if a.sph_relax is not None else 3,
                 rad_rtol=a.rad_rtol if a.rad_rtol is not None else 1e-4,
                 fast_radiation=a.fast_radiation != "off",
+                rad_fused=a.rad_fused == "on",
+                rad_precond=a.rad_precond or "jacobi",
                 grav_split=a.grav_split or "cell", exact_rounding=a.exact_rounding == "on",
                 grav_levels=a.grav_levels or "nested",
                 grav_stencil=a.grav_stencil or (4 if (a.grav_levels or "nested") == "nested" else 2))
@@ -621,6 +623,16 @@ def main(argv=None):
                          "python -m starsim.radbench <run> --compare).  On by default for new runs since "
                          "4 Dec and kept by the run; older runs need it given once on resume (then kept); "
                          "--fast-radiation off for the default solver")
+    ap.add_argument("--rad-fused", choices=["on", "off"], default=None,
+                    help="(opt-in, experimental, 5 Dec) with --fast-radiation: conjugate-gradient "
+                         "iteration in two GPU kernels (6 GPU tasks) instead of four (12 tasks); the same "
+                         "arithmetic up to round-off.  Fewer launches: for fast GPUs where launches dominate.  "
+                         "Kept by the run once set")
+    ap.add_argument("--rad-precond", choices=["jacobi", "mg"], default=None,
+                    help="(opt-in, experimental, 5 Dec) with --fast-radiation: preconditioner of the "
+                         "radiation solve.  jacobi (default): diagonal.  mg: a multigrid V-cycle on each "
+                         "level - fewer iterations, more work per iteration.  Same equations and the same "
+                         "convergence test (--rad-rtol).  Kept by the run once set")
     ap.add_argument("--robust-dt", action="store_true",
                     help="Courant time step from the gas (largest cell bulk speed + sound speed) instead "
                          "of the fastest single particle; can be switched on when resuming")
@@ -715,6 +727,8 @@ def main(argv=None):
         if a.grav_stencil is not None: cfg["grav_stencil"] = a.grav_stencil
         if a.refine_jeans is not None: cfg["refine_jeans"] = a.refine_jeans
         if a.fast_radiation is not None: cfg["fast_radiation"] = a.fast_radiation == "on"
+        if a.rad_fused is not None: cfg["rad_fused"] = a.rad_fused == "on"
+        if a.rad_precond is not None: cfg["rad_precond"] = a.rad_precond
         if a.cfl is not None: cfg["cfl"] = a.cfl
         if a.ff_frac is not None: cfg["ff_frac"] = a.ff_frac
         if a.split: cfg["split_factor"] = a.split_factor
@@ -758,6 +772,8 @@ def main(argv=None):
     if rr != 1e-3:
         print(f"radiation solve tolerance {rr:g} (default 1e-3)")
     sim.H.fast_radiation = bool(cfg.get("fast_radiation", False))   # runs before 4 Dec: off unless given
+    sim.H.rad_fused = bool(cfg.get("rad_fused", False))
+    sim.H.rad_precond = cfg.get("rad_precond", "jacobi") or "jacobi"
     gs = cfg.get("grav_split", "cell") or "cell"
     sim.H.grav_split = gs == "particle"
     if a.resume and gs != gs_old:
@@ -821,6 +837,9 @@ def main(argv=None):
         print("time steps from the gas's bulk + sound speed (robust against single fast particles)")
     if sim.H.fast_radiation:
         print("fast radiation solver (all thick levels in one set of arrays)")
+        if sim.H.rad_fused or sim.H.rad_precond != "jacobi":
+            print(f"  experimental options: fused CG {'on' if sim.H.rad_fused else 'off'}, "
+                  f"preconditioner {sim.H.rad_precond}")
     if a.experimental_fast:
         print("experimental speed-ups on (device-side solver scalars, partial statistics)")
     keys = Keys(); keep_awake(True)

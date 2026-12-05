@@ -1252,6 +1252,8 @@ defaults (packed radiation 1e-4, SPH list, CD4).  Files runs/fhc_100k_keep/bench
   memory-bandwidth bound: 1.8 TB/s vs 112 GB/s), to ~80-120 ms per substep, while ~1700
   Python kernel calls and ~5000 task launches per substep stay - CPU overhead would then
   be a large share.  Options, best first (none implemented):
+  (1 and 2 implemented 5 Dec as opt-in flags, see "Packed radiation: fused CG and multigrid
+  tested" below.)
   1. Packed radiation CG: fuse the four kernels and fold the scalar "serial" tasks into
      the parallel loops (12 -> ~4 tasks per iteration); same arithmetic, testable to
      round-off against the current solver (t_radcmp.py).  Helps the 5090 most.
@@ -1261,3 +1263,43 @@ defaults (packed radiation 1e-4, SPH list, CD4).  Files runs/fhc_100k_keep/bench
   3. Per-level loops in deposit / kicks / statistics into one kernel over all levels.
   4. Gravity FFTs: hand the density to CuPy in GPU memory instead of via host numpy.
   5. Host reads (`to_numpy`, field[None]) inside the substep: keep on the GPU.
+
+## Packed radiation: fused CG and multigrid tested (5 Dec, GTX 1050, fhc_100k ckpt 28838)
+Flags --rad-fused on, --rad-precond mg (opt-in; starsim/radpack.py).  Files
+runs/fhc_100k_keep/t_radfuse_28838_v3.txt, bench_1050_28838_{J,F,M,FM}_kprof*.txt,
+bench_1050_40862_*.txt.
+* One radiation step from one state (tools/t_radfuse.py, 6 thick levels):
+  | tol  | variant      | iterations | ms    | ms/it | E error vs ref | q error  |
+  |------|--------------|-----------:|------:|------:|---------------:|---------:|
+  | 1e-4 | original (2x)| 2080, 2488 | 6018, 6046 | 2.4-2.9 | 1.4e-6, 1.1e-6 | 1.1e-3, 3.2e-4 |
+  | 1e-4 | fused        | 2200       | 7268  | 3.3   | 1.6e-6         | 6.3e-4   |
+  | 1e-4 | mg           | 464        | 4833  | 10.4  | 1.9e-7         | 4.3e-4   |
+  | 1e-3 | original (2x)| 1720, 1816 | 4916, 4571 | 2.5-2.9 | 4.3e-6, 4.5e-6 | 3.0e-3 |
+  | 1e-3 | mg           | 144        | 1517  | 10.5  | 1.3e-6         | 1.1e-3   |
+  Reference: mg at 1e-6 (3176 iterations).  The original solver does not reach 1e-6 in
+  2000 iterations per Newton pass.  Its iteration count from the same state scatters a lot
+  (1152-2488 at 1e-4 in three tests: f32 round-off changes the residual-replacement
+  restarts), so "same to round-off" was tested at 1e-6, where every variant runs the same
+  path: fused vs original E 7.8e-9, q 4.1e-7, within the original's own scatter (6.1e-9,
+  2.8e-6).  (The fused run's stage-2 time above is from before alpha was moved out of the
+  per-cell loop; whole-run numbers below are after.)
+* Whole run, one big step of 120 substeps (tools/bench_gpu.py, profiler off):
+  original 1180 ms per substep, fused 1167, mg 2003, fused+mg 1905.  Second-core ckpt 40862:
+  original 2983, fused 2895.
+  Profiler on: GPU task launches per substep 5148 (original) -> 2974 (fused; 6 tasks per
+  iteration: each loop over a runtime range gets a one-thread task for its bounds) ->
+  14149 (mg: ~75 tasks per V-cycle, of them 8 coarse sweeps).
+* Why mg loses in the run: the run's solves start from the previous field (warm), and there
+  it saves only ~1.7x iterations (172 vs ~300 per substep), while an iteration costs ~4x
+  (fine-grid sweep 2x, restriction with residual, prolongation, finish ~ 6 fine passes).
+  It would pay where iterations are many (cold starts, larger time steps, tighter
+  tolerance) or with a cheaper cycle (no fine-grid smoothing, fewer coarse sweeps, the
+  prolongation folded into the sweep).  At the same tolerance mg is ~3-7x more accurate,
+  so mg at 1e-3 is about as accurate as the original at 1e-4 (and 4x faster in the
+  one-step test) - a tolerance change would be the owner's decision and needs a run test.
+* Taichi lessons (measured, 2M-cell f64 sum): `S[i] += v` into an array element 4.1 ms
+  (no per-block reduction), into a 0-D field 0.2-0.5 ms; a plain store to any scalar in the
+  same loop switches the reduction off again (4.5 ms); f64 arithmetic per cell is costly on
+  GeForce (1/32 rate) - the fused kernel's direction formula runs in f32 (round-off).
+* For the rental: bench_vast.sh now also runs the first-core case with RADFUSED=1.  If
+  launches dominate there (GPU busy well below 100%), --rad-fused on is the candidate.
