@@ -112,3 +112,23 @@ always write `.venv\Scripts\python` instead of `python`.
 * **No NVIDIA GPU**: leave out `cupy-cuda12x[ctk]` (delete that line from
   requirements.txt before installing) and run with `--arch cpu`; tests use
   CPU by default unless `STARSIM_ARCH=cuda` is set.
+
+## Rented Linux GPU (vast.ai or similar)
+
+1. Pick an instance with an Ubuntu 24.04 image (Python 3.12), an NVIDIA driver for
+   CUDA 12.8 or newer (needed by RTX 50xx cards), a fast CPU (Python starts every GPU
+   kernel from one thread) and ~30 GB disk.
+2. Get the code there: `git clone` your repository, or copy the project folder without
+   `.venv` and `runs` (e.g. `scp -r` or the vast.ai file upload).  Line endings: the `.sh`
+   scripts must have LF endings (the repository's .gitattributes keeps them so).
+3. Copy the checkpoints the benchmark uses (they are not in git): `runs/fhc_100k_keep/`
+   (config.json, ckpt_00028838.npz, ckpt_00040862.npz) and, for a 500k estimate,
+   `runs/fhc_500k/` (config.json + checkpoints/).
+4. `bash tools/setup_vast.sh` - builds `.venv`, checks Taichi on CUDA and the CuPy FFT.
+5. `bash tools/bench_vast.sh` - times one big step from each checkpoint, with and without
+   the kernel profiler; paste the SUMMARY lines into the chat.  Reference numbers for the
+   GTX 1050: runs/fhc_100k_keep/bench_1050_*.txt.
+6. Start the run in `tmux` (so it survives a dropped connection):
+   `tmux new -s run`, then `. .venv/bin/activate` and the `python -m starsim.run ...`
+   command; detach with Ctrl+B D, re-attach with `tmux attach -t run`.  Use
+   `--max-hours` an hour shorter than the rental and download `runs/<name>/` before it ends.

@@ -1146,3 +1146,118 @@ Log runs/fhc_100k/log.txt, snapshots 300-397, kept checkpoints runs/fhc_100k_kee
   since ~1600 particles already put the SPH kernel at ~1 finest cell; and a faster time
   integration for the second core (the time step is the limit).  Copy checkpoints aside
   first: the run keeps only its newest three.
+
+## PROPOSAL (5 Dec, not implemented): sink particle and protostar model
+Why: after the second core forms, the time step (~100 s) is set by the second core
+(dynamical time ~6 h): fhc_100k ran at ~0.01 simulated yr per wall hour, so the swallowing
+of the first core (years) and the main accretion phase (~1e5 yr) are out of reach.  A sink
+replaces the second core by one point mass; the time step is then set by the gas around
+it.  Everything below is opt-in (--sink), off by default, nothing changes for runs without it.
+
+### Departure from the owner's rules (to be stated in README/CHANGELOG when built)
+Gas inside the sink radius stops being particles: its mass, momentum and energy go into
+one object (the star) whose interior is not simulated.  Pressure stays emergent everywhere
+outside the sink.  The star's internal state (D7) is a model, not emergent.
+
+### Decisions for the owner
+D1  Creation: one sink, made when the finest-level peak has rho > 1e-3 g/cm^3 and T > 1e4 K
+    (second core formed; fhc_100k crossed both at step ~38330), at the centre of mass of
+    the particles inside r_acc, with their mass and momentum.  (Alternative: create at
+    rho > 1e-5, before the core is fully formed - earlier speed-up, but it cuts the second
+    collapse short.)
+D2  Accretion radius r_acc: 4 finest cells at creation, ~3.5e-3 AU (0.75 R_sun) at level
+    20 - about the second core's size.  Refinement stops at the level where r_acc spans
+    4 cells (no finer levels inside a sink).  r_acc can be enlarged on resume (e.g. to
+    0.1-1 AU once the first core is gone) to follow the accretion phase further; each
+    enlargement is a documented step, not automatic.
+D3  Accretion rule: a particle inside r_acc is accreted if it is bound to the sink
+    (0.5 |v - V|^2 + e_th < G M / r, with e_th its random/thermal energy) and moving inward;
+    unbound particles inside r_acc stay gas (they can still be accreted later).
+D4  Accretion luminosity L_acc = G M Mdot / R_* goes into the radiation field in the cells
+    around the sink (FLD source term).  Without it the gas near the star is far too cold
+    (known error of sink simulations).  R_* from D7.
+D5  Gravity of the sink: not deposited on the mesh (a point mass in one cell is badly
+    resolved); instead a direct softened term -G M m / sqrt(r^2 + eps^2), eps = r_acc / 2,
+    added to every particle's force and potential (N x 1, cheap), and the sink feels the
+    mesh force of the gas (CIC read like a particle) plus the exact reaction of the direct
+    term (momentum conserved to round-off for the direct part).
+D6  Position precision: the sink and all particles are f32 positions in AU; at ~18 AU from
+    the origin one step is 2e-6 AU = 0.2% of a level-20 cell.  Fine for D2 as proposed;
+    any later deepening needs positions relative to the sink (or f64).
+D7  Star model: a one-zone protostar (as Offner et al. 2009 / Nakano 1995 type models):
+    ODEs for R_*, deuterium content and luminosity given M(t) and Mdot(t) from the sink;
+    after accretion ends it gives the Kelvin-Helmholtz contraction to the onset of
+    hydrogen fusion (~3e7 yr for 1 M_sun, run as a separate 1-D/one-zone calculation, not
+    in the 3-D code).  A full stellar-evolution code (e.g. MESA, driven by the sink's
+    accretion history) is the more faithful alternative for the final stage.
+
+### Energy and conservation (must hold to round-off in tests)
+* Mass: M + sum m_i constant (mass leaving the box booked as now).
+* Momentum: on accretion V' = (M V + m v)/(M + m); total momentum conserved.
+* Energy: the star carries E_star.  On accretion E_star gains the particle's internal,
+  chemical and random-motion energy, the kinetic energy lost in the merger
+  0.5 m M/(M + m) |v - V|^2, and the sink-particle pair energy -G M m / r_soft.  The change
+  of the measured mesh Egrav when the particle's mass moves from x to the sink is booked
+  like a re-mesh (eg_remesh).  Etot = gas terms + 0.5 M V^2 + E_star + booked losses;
+  L_acc is taken out of E_star and appears in Erad/rad_out, so Etot stays continuous.
+* Time step: the sink adds a limit dt < 0.1 sqrt(r_acc^3 / (G M)) for particles near it,
+  and the sink is kicked/drifted with the finest rung.
+
+### Code map (estimate)
+New starsim/sink.py (state, creation, accretion marking/merging, direct force/potential
+kernels, L_acc deposit); hooks in hierarchy.gravity / grid.kick_rung (add the direct sink
+acceleration), Hierarchy.maybe_refine (no levels inside the sink), run.py (flags --sink,
+--sink-rho, --sink-T, --sink-radius; sink state in checkpoints and snapshots; log line
+"sink: M, Mdot, R_*, L_acc, E_star"), radpack/mg (point source term), plot_run.
+
+### Tests (each must be able to fail)
+S1 Kepler: sink + one test particle, no gas forces: orbit closes, energy and angular
+   momentum to <1e-5 over 100 orbits (CPU).
+S2 Bondi: fixed sink in uniform isothermal gas (DSMC, then kinetic pressure): steady Mdot
+   within ~20% of the Bondi rate lambda 4 pi G^2 M^2 rho / c_s^3 (pressure is emergent here,
+   so this also checks that the gas responds correctly).
+S3 Conservation through accretion events (t_eq-like ball collapsing onto a sink): mass and
+   momentum to round-off, Etot flat including E_star.
+S4 From ckpt 40862 (fhc_100k_keep): create the sink, run 0.05 yr; compare the inflow at
+   0.02-0.1 AU and Etot with the no-sink run (which has the 0.01 yr/h data to 0.02 yr);
+   measure the speed-up.  From ckpt 28838: no sink may form before the second core.
+S5 L_acc: luminosity in the radiation field equals G M Mdot / R_* to the solver tolerance.
+S6 GPU memory and time per substep on the 1050.
+Order: S1-S3 on CPU/1050 without radiation coupling, then D4 + S5, then S4 on the GPU,
+then a rented-GPU run.  Estimated: sink + S1-S4 ~1-2 sessions; L_acc and the one-zone star
+~1 more.
+
+### What it would buy (estimate, to be measured in S4)
+With r_acc ~ 4 level-18 cells the time step near the sink becomes ~hours instead of
+~100 s (~100x).  On the 1050 ~0.5 yr/h, on a 5090 perhaps 3-6 yr/h: the swallowing of the
+first core (0.3-3 yr) in a few hours.  The main accretion phase (1e5 yr) needs r_acc enlarged
+to ~1 AU later (D2) and even then ~1e6 substeps: weeks on one GPU.  Rotation (first-core
+disk) would lengthen everything and is still parked.
+
+## Where a substep's time goes: GPU vs CPU overhead (5 Dec, GTX 1050, tools/bench_gpu.py)
+From fhc_100k_keep ckpt 28838 (first core, rho_c 2e-8, 14 levels, 112k particles), all run
+defaults (packed radiation 1e-4, SPH list, CD4).  Files runs/fhc_100k_keep/bench_1050_*.txt.
+* Without the profiler: 1152 ms per substep, 12.4 yr/h (the run's log: 10-13 yr/h).
+  Radiation 835 ms (72%), kinetic pressure (SPH) 129, collisions 98, gravity 38, rest ~50.
+* With the kernel profiler: GPU busy 141 s of kernels in a big step that takes 138 s
+  without the profiler, i.e. the 1050 is GPU-bound (~90-100% busy); the profiler itself
+  adds ~0.7 s per substep of overhead (1880 vs 1152 ms), so its 63% "busy" is a floor.
+* 5148 GPU task launches per substep; 3660 (71%) are the packed radiation CG: ~305
+  iterations per substep x 12 tasks (matvec, dot_pAp, update, newdir: each Taichi kernel
+  is split into 3-4 tasks, half of them single-thread "serial" scalar tasks).
+* Fixed costs on this Windows laptop CPU: a Python call of an empty kernel 110 us, a
+  kernel returning a number (launch + wait) 370-420 us.  (Windows' WDDM driver model makes
+  launches slow; Linux is typically several times faster - to be measured on the rental.)
+* Consequence for a much faster GPU (5090): kernel time may drop ~10-15x (radiation is
+  memory-bandwidth bound: 1.8 TB/s vs 112 GB/s), to ~80-120 ms per substep, while ~1700
+  Python kernel calls and ~5000 task launches per substep stay - CPU overhead would then
+  be a large share.  Options, best first (none implemented):
+  1. Packed radiation CG: fuse the four kernels and fold the scalar "serial" tasks into
+     the parallel loops (12 -> ~4 tasks per iteration); same arithmetic, testable to
+     round-off against the current solver (t_radcmp.py).  Helps the 5090 most.
+  2. Fewer CG iterations (~300 per substep now): a multigrid preconditioner for the packed
+     solver.  Helps every GPU (radiation is 72% of the 1050's time); larger work; results
+     must agree with the current solver to the tolerance.
+  3. Per-level loops in deposit / kicks / statistics into one kernel over all levels.
+  4. Gravity FFTs: hand the density to CuPy in GPU memory instead of via host numpy.
+  5. Host reads (`to_numpy`, field[None]) inside the substep: keep on the GPU.

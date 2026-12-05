@@ -4,6 +4,21 @@ What changed, why, and how it was checked.  Newest first.  Status: **default** (
 every run), **opt-in** (needs a flag), **test only**.  Details and numbers are in
 NEXT_STEPS.md under the same dates; the owner's requirements are in PRINCIPLES.md.
 
+## 5 Dec 2026 - rented-GPU tools (test only); second-collapse notes; sink proposal
+
+* What: tools/bench_gpu.py (GPU/driver/Taichi/CuPy checks, launch and wait costs, one
+  warm-up + timed big steps from a checkpoint with the run's settings, stage profile; with
+  KPROF=1 GPU-busy time and GPU task launches per substep).  tools/setup_vast.sh (Linux
+  venv + checks), tools/bench_vast.sh (bench_gpu on the kept checkpoints, with and without
+  the profiler), SETUP.md "Rented Linux GPU", .gitattributes (LF for *.sh).
+  NEXT_STEPS: sink-particle + protostar PROPOSAL (decisions D1-D7, tests S1-S6, not
+  implemented); "Where a substep's time goes".
+* Check (GTX 1050, ckpt 28838 of fhc_100k): 1152 ms per substep, 12.4 yr/h (matches the
+  run's log); radiation 72%; GPU-bound on this card; 5148 GPU task launches per substep,
+  71% in the packed radiation CG.  CuPy FFT vs numpy 3e-7.  The Linux scripts are not
+  tested yet (no Linux machine here).
+* Status: test only.
+
 ## 4 Dec 2026 - `--refine-jeans`; recommended settings are now the new-run defaults
 
 * What: --refine-jeans CELLS (new runs and resume; stored in config.json).  New-run
