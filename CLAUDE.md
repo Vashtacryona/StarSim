@@ -207,6 +207,11 @@ Run from the project root; all take `STARSIM_ARCH=cuda` to use the GPU (default 
   4 Dec: --refine-jeans added and the recommended settings made the new-run defaults (owner).
   Advice given: start a new run (runs\be_500k_v2) rather than continue be_500k_sph2, whose
   whole first-core history was computed with too-weak central gravity.
+  4-5 Dec: fhc_100k (new defaults, 100k) went through the first core (~630 yr) and the
+  second collapse to a second core (rho_c 1e-2, T_c 2.3e4 K, ~1e-3 M_sun inside 0.65 R_sun).
+  Etot rose +3.7e41 erg after refinement hit the 20-level cap (second core gravity 11% too
+  weak at its centre).  Following the second core runs at ~0.01 yr/h.  NEXT_STEPS "Second
+  collapse in fhc_100k"; checkpoints 28838 and 40862 in runs\fhc_100k_keep.
 * GPU memory: the run crashed twice (3 Dec 01:15, 01:40) adding the 13th level -
   allocations above ~2.7 GB fail intermittently on this card.  The packed radiation
   solver is now sized to the thick levels (~190 MB less).  More savings listed in

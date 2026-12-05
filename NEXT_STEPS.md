@@ -1109,3 +1109,40 @@ Conclusions
 * Watch in the new run: Etot (should fall slowly, ~-4e35..-1e36 per substep as before),
   number of levels in the core (particle-limited; 15+ levels approach the ~2.7 GB limit on
   the GTX 1050, t_mem), T_c vs the code's adiabat.
+
+## Second collapse in fhc_100k (4-5 Dec, GPU, all new-run defaults, 100k particles)
+Log runs/fhc_100k/log.txt, snapshots 300-397, kept checkpoints runs/fhc_100k_keep
+(28838: T_c 1579 K, before the second collapse; 40862: the last, second core formed).
+* First core: rho > 1e-12 from t = 138,492 yr; T_c = 2000 K at t = 139,123.5 yr
+  (rho_c 6.5e-8): lifetime ~630 yr.  Mass at the onset 0.0158 M_sun, R90 1.6 AU.
+* T(rho) of the centre: exponent 0.40 up to ~1000 K, 0.30-0.35 at 1000-2000 K (H2
+  vibration), 0.12 from 2000 K (6.5e-8) to 5200 K (1.7e-4): gamma_eff ~1.12 < 4/3 while H2
+  dissociates (Echem 1.6e41 -> 1.5e43 erg) - the second collapse.  Fast phase 1.2e-7 ->
+  1e-2 g/cm^3 in ~1.2 yr.
+* Second core (snap 397, 0.02 yr after it formed): rho_c ~1e-2 g/cm^3, T_c 2.3e4 K, H2
+  fraction 0.04, ionisation ~5% at the centre; M(<0.003 AU = 0.65 R_sun) 1.0e-3 M_sun,
+  M(<0.01 AU) 3.4e-3 M_sun; infall onto it 4-6 km/s at 0.01-0.1 AU (~0.35 v_ff).  These
+  are in line with published non-rotating models (second core ~1e-3 M_sun, ~1 R_sun,
+  rho ~1e-2, T ~2e4 K) - not compared in detail.
+* Resolution: refinement reached the cap of 20 levels at step 38328 (rho_c 9e-4, finest
+  cell 8.8e-4 AU = 0.19 R_sun); the second core spans ~5-10 finest cells, ~1600 particles
+  within 0.003 AU.  t_gravb on ckpt 40862 (runs/fhc_100k_keep/t_gravb_40862*.txt): B2 mesh
+  force too weak by 11% / 8% / 3% at 0-2 / 2-4 / 4-8 cells from the centre (the first core at
+  12 levels looked the same).  Section C with 0.4 yr paths is meaningless here (core
+  dynamical time ~6 h); with T=5e-4 yr: particles staying on one level +4.9% of their
+  dEgrav (energy created), level crossers -85% of theirs, all -1.5%.
+* Energy: Etot flat through the collapse (-3.57e41 .. -3.64e41) until the level cap, then
+  rises +3.7e41 erg (to +4e39) while Egrav falls by 1.8e43: +2% of the gravitational energy
+  released.  The size matches the gravity mismatch of the under-resolved second core (C:
+  a few %), but the sign and split are not proven (no ledger run at this stage).
+  The kinetic-pressure correction stays ~1e-10; the clamp term is negligible.
+* Speed: 31-35 substeps per wall minute at 14 levels both before and after the resume
+  (so no sign that a background Roblox client slowed the GPU); 19/min at 20 levels.  The
+  simulated speed fell from 13 yr/h to 4 yr/h (15 levels) to ~0.01 yr/h in the second core
+  (substeps ~100 s, core dynamical time ~6 h): following the second core's accretion for
+  even a year would take ~100 h.
+* Next, if the second core is to be followed: more levels (--max-levels 24, memory to be
+  measured) only help together with more particles there (deeper --kp-split / --max-split),
+  since ~1600 particles already put the SPH kernel at ~1 finest cell; and a faster time
+  integration for the second core (the time step is the limit).  Copy checkpoints aside
+  first: the run keeps only its newest three.
