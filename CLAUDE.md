@@ -130,6 +130,11 @@ Run from the project root; all take `STARSIM_ARCH=cuda` to use the GPU (default 
   (SPH stages timed separately), SPH candidates scanned per particle.  NBIG=0: just the
   tables (~1 min).  Never profile with `--resume` on a folder whose checkpoints you
   want to keep: a resumed run keeps only its newest three.
+* Quadrants (Taichi fork, LLVM 22; 6 Dec, test only; .venv-qd): t_quadrants.py (feature probe,
+  either library; PTX=1 dumps target/atomics), qd_shim.py (run any script or `-m starsim.run`
+  under Quadrants unchanged; GTX 1050 runtime work-around), t_qdstep.py (big steps from a
+  checkpoint, default CPU).  Quadrants cannot run on the 1050 GPU (atomic adds do not compile
+  for sm_61); CPU agrees with Taichi to round-off.  NEXT_STEPS "Quadrants".
 * Older: t_cond.py (heat conduction of a hot ball), t_kp3d.py, t_kpgrad.py, t_kpdiag.py,
   t_track.py, t_eleak.py, t_eops.py, proto_kp.py (1-D prototype).  Some point at run
   folders from the original sandbox (runs/be3, runs/kpgpu).

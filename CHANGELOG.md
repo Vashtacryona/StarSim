@@ -4,6 +4,25 @@ What changed, why, and how it was checked.  Newest first.  Status: **default** (
 every run), **opt-in** (needs a flag), **test only**.  Details and numbers are in
 NEXT_STEPS.md under the same dates; the owner's requirements are in PRINCIPLES.md.
 
+## 6 Dec 2026 - Quadrants (Taichi fork, LLVM 22) tried as a route to newer GPUs (test only)
+
+* What: tools/t_quadrants.py (feature probe: one small kernel per Taichi feature starsim uses,
+  against NumPy, runs under Taichi or Quadrants), tools/qd_shim.py (runs starsim/tools under
+  Quadrants without editing starsim/: maps `import taichi` to Quadrants; work-around for the
+  GTX 1050 runtime-load failure), tools/t_qdstep.py (big steps from a checkpoint, either
+  library).  Separate environment .venv-qd (Quadrants 1.5.0; added to .gitignore).  Nothing
+  in starsim/ changed.  Summary for review: QUADRANTS_SUMMARY.md.
+* Why: Taichi 1.7.4 (LLVM 15) does not know GPUs newer than sm_86 (5090 slowdown); upstream
+  Taichi has no newer release; Quadrants (Genesis AI fork) uses LLVM 22.
+* Check: every ti.* name starsim uses exists in Quadrants; its NVPTX targets include sm_89,
+  sm_90, sm_120.  On the GTX 1050 Quadrants cannot run on the GPU (1.3.3, 1.4.0, 1.5.0): (a)
+  the driver refuses its runtime module (one atom.sys.cas.b64; work-around in qd_shim.py),
+  (b) every atomic add fails to compile for sm_61 (llvm.nvvm.activemask; no work-around).
+  CPU, one big step from fhc_100k ckpt 28838 (111k particles, 14 levels, SPH, packed
+  radiation): Quadrants vs Taichi same rho_c (2.045788e-08), T_c 1569.561 vs 1569.565 K,
+  Etot differs by 5.5e-8 |Egrav|, same substeps and particle number; 501 s vs 701 s.
+* Status: test only.  Local runs stay on Taichi 1.7.4.  Next: GPU test on a rental.
+
 ## 6 Dec 2026 - `--rad-sums tree`: radiation-solver sums without float64 atomics (opt-in)
 
 * What: with --fast-radiation, `--rad-sums tree` replaces the float64 sums (and the maximum

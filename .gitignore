@@ -5,3 +5,4 @@ runs/
 *.npz
 *.ssnp
 *.zip
+.venv-qd/

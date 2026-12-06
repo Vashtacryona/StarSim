@@ -1421,3 +1421,52 @@ written as `sh[u] = sh[u] + ...` it is a plain add.
   substep, i.e. ~606 -> ~270-300 ms (~2x); on RTX 40xx/50xx the main slowdown removed.
   To measure: bench_vast.sh (first_core_100k_tree, second_core_100k_tree, first_core_500k_tree).
 
+## Quadrants: a Taichi fork with LLVM 22 (6 Dec, GTX 1050; QUADRANTS_SUMMARY.md)
+
+Research: upstream Taichi's latest release is still 1.7.4 (LLVM 15); the LLVM 20 / Blackwell
+PR taichi-dev/taichi#8735 (June 2025) is unmerged.  Quadrants (Genesis-Embodied-AI/quadrants,
+forked June 2025, v1.5.0 2 Dec 2026, `pip install quadrants`, Windows wheels, Python
+3.12-3.14) moved to LLVM 18 (Nov 2025) and LLVM 22.1.0 (v1.4.0).  No backward-compatibility
+promise; removed GUI/AOT/C-API/OpenGL/DX (starsim uses none).
+
+Tests (.venv-qd, Quadrants 1.5.0, driver 581.83):
+* All 50 `ti.*` names starsim uses exist (incl. simt.block.SharedArray/sync, loop_config,
+  FieldsBuilder, ndarray, profiler).  The binary's NVPTX targets include sm_89, sm_90, sm_100,
+  sm_120, PTX ISA up to 9.0.
+* 1050 GPU, problem (a): qd.init fails, CUDA_ERROR_NOT_SUPPORTED in cuModuleLoadDataEx.  The
+  runtime PTX (.version 5.0, .target sm_61) has one atom.sys.cas.b64 in
+  runtime_eval_adstack_max_reduce; loaded directly through the driver it fails, with
+  atom.sys -> atom it loads (ctypes test).  Same in 1.3.3 and 1.4.0.  Work-around: env
+  QUADRANTS_LOAD_PTX=1 loads `runtime_bitcode.ptx` from debug_dump_path (needs offline_cache
+  and src_ll_cache off) - tools/qd_shim.py dumps, patches and points at it.  Whether this is
+  Pascal-only or WDDM-wide is not established.
+* 1050 GPU, problem (b): every kernel with an atomic add fails: "LLVM Fatal Error: Cannot
+  select: intrinsic %llvm.nvvm.activemask" (warp-aggregated atomics; activemask needs PTX
+  >= 6.2, Quadrants emits 5.0 for sm_61).  No option changes the PTX version.  Not a problem
+  from sm_70.  So Quadrants cannot run starsim on the 1050's GPU.
+* t_quadrants.py, GPU with the work-around: same results as Taichi for tree sum/max (shared
+  memory, bit-reproducible), FieldsBuilder build/destroy x2, vector/matrix fields, ndarray
+  arguments, cupy hand-over, random statistics, f32/f64 maths, profiler; atomics FAIL (b).
+  CPU: identical under both, 12 PASS (tree sum fails in both: shared memory is GPU-only).
+  Side finding: Taichi's CUDA ti.pow in f64 has relative error ~5e-8 (others ~1e-16); same in
+  Quadrants and on the CPU.
+* t_qdstep.py, CPU, 1 big step from fhc_100k ckpt 28838 (66 substeps):
+  | | Taichi 1.7.4 | Quadrants 1.5.0 |
+  |---|---|---|
+  | wall (incl. compiling) | 701 s | 501 s |
+  | rho_c | 2.045788e-08 | 2.045788e-08 |
+  | T_c | 1569.5646 K | 1569.5608 K |
+  | Etot | -3.53968151e41 | -3.53967865e41 (diff 5.5e-8 of abs. Egrav) |
+  | particles | 112056 | 112056 |
+  So starsim compiles and runs under Quadrants unchanged, with the same physics to round-off.
+
+Conclusions: Quadrants is the only maintained Taichi with new-chip support found.  One
+codebase can serve both (Taichi locally, Quadrants on rentals via qd_shim.py), using only the
+common feature subset.  Removing f64 atomics (rule 8) still matters there.  Next, on a
+rental: t_quadrants.py with and without PTX=1 and QD_NOPATCH=1 (target, native atomics,
+does the original runtime load), then t_qdstep.py with STARSIM_ARCH=cuda under both
+libraries (energy, rho_c, T_c, ms per substep), with and without OPTS=rad_sums=tree.
+Warp port discussed with the owner (not started): weeks of porting plus re-validation;
+decide before the magnetic-field work (NEXT_STEPS plan), port then only if Quadrants fails
+on the rental, stalls, or the 1050 is replaced.
+
