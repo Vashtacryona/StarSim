@@ -1,6 +1,7 @@
 # Which starsim GPU kernels use float64 atomics (test only; PRINCIPLES.md rule 8).
 #   python tools/t_ptxscan.py      env CKPT_RUN (default runs/fhc_100k_keep), CKPT_FILE (default
-#   ckpt_00028838.npz there), RADSUMS (atomic|tree, default tree), RADFUSED=1, NBIG big steps
+#   ckpt_00028838.npz there), RADSUMS (atomic|tree, default tree), KICKSUMS (atomic|tree, default
+#   atomic; --kick-sums), RADFUSED=1, NBIG big steps
 #   (default 1); CUDA only; writes the PTX into a temporary folder, deleted afterwards
 # Every kernel a run compiles is compiled during one big step from the checkpoint (plus
 # deposit/locals/radiation set-up); Taichi writes the PTX of each.  Per kernel, the atomic
@@ -12,6 +13,7 @@
 # PASS: none of the kernels of the packed radiation CG used by the run's options contains one
 # (with RADSUMS=tree: resid_precond_t, dot_pAp_t, update_t, rel_t, matvec, newdir).  The
 # whole list is the inventory of the other float64 atomic sums still in the code.
+# With KICKSUMS=tree also PASS only if kick_rung_t has none.
 import os as _o, sys as _s, re, glob, json, shutil, tempfile
 ROOT = _o.path.dirname(_o.path.dirname(_o.path.abspath(__file__)))
 _s.path.insert(0, ROOT)
@@ -21,6 +23,7 @@ import taichi as ti
 run = _o.path.abspath(_o.environ.get('CKPT_RUN', _o.path.join(ROOT, 'runs/fhc_100k_keep')))
 ck = _o.path.abspath(_o.environ.get('CKPT_FILE') or _o.path.join(run, 'ckpt_00028838.npz'))
 RADSUMS = _o.environ.get('RADSUMS', 'tree')
+KICKSUMS = _o.environ.get('KICKSUMS', 'atomic')
 NBIG = int(_o.environ.get('NBIG', '1'))
 work = tempfile.mkdtemp(prefix='starsim_ptxscan_')
 _init = ti.init
@@ -45,6 +48,7 @@ _grid.Mesh.rtol = float(cfg.get('rad_rtol', 1e-3) or 1e-3)
 H.fast_radiation = bool(cfg.get('fast_radiation', False))
 H.rad_fused = _o.environ.get('RADFUSED') == '1'
 H.rad_sums = RADSUMS
+H.kick_sums = KICKSUMS
 kr = float(cfg.get('kp_rho', 0) or 0)
 if kr > 0:                               # as run.py main()
     H.kp_on = True; H.kp_rho_on = kr; H.kp_rho_off = kr / 3.0; H.kp_relax = float(cfg.get('kp_relax', 3.0))
@@ -86,3 +90,7 @@ cg = (['resid_precond_t', 'dot_pAp_t', 'update_t', 'rel_t'] if RADSUMS == 'tree'
 bad = [b for b in rows if b in cg]
 print(f"packed radiation CG kernels ({', '.join(cg)}): "
       f"{'PASS - no float64 atomics' if not bad else 'FAIL - ' + ', '.join(bad)}")
+if KICKSUMS == 'tree':
+    kb = [b for b in rows if b.startswith('kick_rung')]
+    print(f"kick kernels (--kick-sums tree): "
+          f"{'PASS - no float64 atomics' if not kb else 'FAIL - ' + ', '.join(kb)}")

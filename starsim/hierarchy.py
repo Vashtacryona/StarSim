@@ -82,6 +82,11 @@ class _LevelKernels:
             self.levels[k]._k_kick(tau, unit)
 
     @ti.kernel
+    def kick_all_t(self, tau: ti.i32, unit: ti.f32):
+        for k in ti.static(range(self.nl)):
+            self.levels[k]._k_kick_t(tau, unit)
+
+    @ti.kernel
     def locals_all(self, R: ti.types.matrix(3, 3, ti.f32), off: ti.types.vector(3, ti.f32), M: ti.i32,
                    lmask: ti.i32):
         for k in ti.static(range(self.nl)):
@@ -143,6 +148,7 @@ class Hierarchy:
         self.rad_precond = "jacobi"
         self.rad_mg = (1, 8, 0.8)
         self.rad_sums = "atomic"         # --rad-sums tree (opt-in, 6 Dec): CG sums without f64 atomics
+        self.kick_sums = "atomic"        # --kick-sums tree (opt-in, 6 Dec): kick energy ledger without f64 atomics
         # launch/wait reductions (opt-in, 5 Dec): --lev-loops one deposit kernel for all levels;
         # --gpu-gravity FFTs and interpolation on the GPU without host copies (needs CuPy);
         # --few-reads one host read per CG check in the packed radiation solver
@@ -269,11 +275,13 @@ class Hierarchy:
 
     def kick_rungs(self, tau, unit):
         """half kicks of every level (Mesh.kick_rung), one kernel with --lev-loops"""
+        tree = self.kick_sums == "tree"
         if self.lev_loops:
-            self._lk().kick_all(tau, unit)
+            lk = self._lk()
+            lk.kick_all_t(tau, unit) if tree else lk.kick_all(tau, unit)
         else:
             for l in self.levels:
-                l.kick_rung(tau, unit)
+                l.kick_rung_t(tau, unit) if tree else l.kick_rung(tau, unit)
 
     def deposit(self, stats=True, stat_levels=None):
         """mesh mass, particle level labels and (for stat_levels, default all)

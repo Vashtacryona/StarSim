@@ -81,6 +81,7 @@ class Gas:
         self.dx_lev = ti.field(ti.f32, 64)            # cell size per level [AU]
         self.kp_R = ti.field(ti.f64, ())              # energy to return to the thermal motion
         self.kp_Rp = ti.field(ti.f64, 5)              # diagnostics: kick booking, relaxation, switching, pressure-flux energy, gravity work
+        self.kpart = ti.field(ti.f64, 5 * 65536)      # --kick-sums tree: per-thread ledger totals (grid.KS_TT threads)
         self.coll_fix = ti.field(ti.f64, 2)           # --exact-rounding: pair-energy rounding returned (sum, sum of |.|) [M_sun (km/s)^2]
         self.kp_par = ti.field(ti.f32, 3)             # rho_on, rho_off [g/cm^3], relaxation
         self.kp_msplit = ti.field(ti.f32, ())         # kinetic-pressure gas: split down to this mass [M_sun] (0: off)

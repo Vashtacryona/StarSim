@@ -20,6 +20,7 @@ import numpy as np
 import taichi as ti
 import os as _os
 KP_OLD_DKX = _os.environ.get('KP_OLD_DKX') == '1'   # test switch: previous kick bookkeeping
+KS_TT, KS_TU = 65536, 256      # --kick-sums tree: threads in pass 1, threads of the finishing block
 from .constants import (AU, yr, M_sun, k_B, m_H, c, a_rad, G, CodeUnits, X_DEF, Y_DEF, Z_DEF, eV)
 
 try:                                  # GPU FFTs if cupy *and its cuFFT library* work
@@ -1762,102 +1763,170 @@ class Mesh:
         starts or ends at integer time tau (2^rung divides tau)"""
         self._k_kick(tau, unit)
 
+    @ti.kernel
+    def kick_rung_t(self, tau: ti.i32, unit: ti.f32):
+        """kick_rung with --kick-sums tree: the same kicks, energy ledger summed without
+        float64 atomic adds"""
+        self._k_kick_t(tau, unit)
+
     @ti.func
     def _k_kick(self, tau, unit):
+        # original ledger sums: float64 atomic adds per particle (default)
         for p in range(self.gas.n[None]):
-            if self.gas.lev_leaf[p] == self.level and self.gas.m[p] > 0:
-                r = self.gas.rung[p]
-                if tau % (1 << r) == 0:
-                    h = 0.5 * unit * ti.cast(1 << r, ti.f32)
-                    vg0 = self.gas.v[p]
-                    dvg = self.grav_acc(p) * h / AU_YR_PER_KMS
-                    self.gas.v[p] += dvg
-                    if self.gas.kp[p] > 0.5 and self.gas.kp_req[None] == 2:
-                        # SPH pressure: pair force on the bulk motion, P dV + viscous heating of the
-                        # random motion (energy exact in the pair sums); only a floor is booked
-                        v0 = self.gas.v[p]; w0 = self.gas.w[p]
-                        ah = self.gas.akp[p] * (h * AU_YR_PER_KMS)
-                        self.gas.v[p] = v0 + ah
-                        th0 = 0.5 * w0.dot(w0)
-                        # the heating rate ekp is minus the pair work at the force-time velocity vf;
-                        # the work actually done in this kick is ah.vbar, vbar the mean velocity over
-                        # the whole kick (gravity + pressure).  The difference comes out of the
-                        # random motion; then energy is exact for the pair sums at any step size.
-                        # (vbar must include the gravity kick: with vbar - vf = ah/2 only, a core in
-                        # equilibrium, where gravity and pressure kicks cancel, was heated by
-                        # |g|^2 h^2 every kick)
-                        vf = self.gas.vkp[p]
-                        vbar = 0.5 * (vg0 + v0 + ah)
-                        if ti.static(KP_OLD_DKX):
-                            vbar = v0 + 0.5 * ah
-                        dKx = (vbar - vf).dot(ah)
-                        th1 = th0 + self.gas.ekp[p] * (h * AU_YR_PER_KMS) - dKx
-                        ti.atomic_add(self.gas.kp_Rp[3], ti.cast(self.gas.m[p] * (th1 - th0), ti.f64))
-                        thc = ti.max(th1, 0.25 * th0)
-                        ti.atomic_add(self.gas.kp_R[None], -ti.cast(self.gas.m[p] * (thc - th1), ti.f64))
-                        ti.atomic_add(self.gas.kp_Rp[0], -ti.cast(self.gas.m[p] * (thc - th1), ti.f64))
-                        if th0 > 0:
-                            self.gas.w[p] = w0 * self.gas.sqrt_ratio(thc, th0)
-                        elif thc > 0:
-                            self.gas.w[p] = ti.sqrt(2.0 * thc) * self.gas.iso()
-                    elif self.gas.kp_req[None] == 2 and self.gas.kp[p] < 0.5:
-                        # SPH: a free-streaming particle next to kinetic-pressure ones takes its
-                        # share of their pair forces.  Its own P dV term and the part of the work
-                        # done on its thermal (not mean) velocity go to the energy correction kp_R
-                        # The energy it should gain beyond the kick's own work (its P dV term,
-                        # minus the work on its thermal velocity) changes its own thermal
-                        # (peculiar) speed about the cell's mean flow; only what the floor holds
-                        # back goes to kp_R
-                        ah = self.gas.akp[p] * (h * AU_YR_PER_KMS)
-                        if ah.dot(ah) > 0 or self.gas.ekp[p] != 0:
-                            v0 = self.gas.v[p]
-                            vr_ = v0 + ah
-                            vbar = 0.5 * (vg0 + vr_)
-                            dEth = self.gas.ekp[p] * (h * AU_YR_PER_KMS) - (vbar - self.gas.vkp[p]).dot(ah)
-                            ub = self.gas.ubar[p] + ah
-                            dv = vr_ - ub
-                            th0 = 0.5 * dv.dot(dv)
-                            thc = ti.max(th0 + dEth, 0.25 * th0)
-                            v1 = vr_
-                            if th0 > 1e-12:
-                                v1 = ub + dv * self.gas.sqrt_ratio(thc, th0)
-                            self.gas.v[p] = v1
-                            rb = self.gas.m[p] * (dEth - 0.5 * (v1.dot(v1) - vr_.dot(vr_)))
-                            ti.atomic_add(self.gas.kp_R[None], ti.cast(rb, ti.f64))
-                            ti.atomic_add(self.gas.kp_Rp[1], ti.cast(rb, ti.f64))
-                    elif self.gas.kp[p] > 0.5:
-                        # pressure force on the bulk motion.  The particle's total energy
-                        # changes by the mesh's energy flux, -div(Pi.u)/rho (conservative:
-                        # it only moves energy between cells); what the force did not put
-                        # into the bulk motion goes into (or comes out of) the random motion
-                        # (the P dV heating).  Only the floor on the random motion is booked.
-                        v0 = self.gas.v[p]; w0 = self.gas.w[p]
-                        ah = self.gas.akp[p] * (h * AU_YR_PER_KMS)
-                        v1 = v0 + ah
-                        dK = 0.5 * (v1.dot(v1) - v0.dot(v0))
-                        # the work on the local mean flow: the particle's own deviation from
-                        # it does work of random sign, booked (sums to ~0) instead of heating
-                        ub = self.gas.ubar[p]
-                        dKm = ub.dot(ah) + 0.5 * ah.dot(ah)
-                        dEs = self.gas.ekp[p] * (h * AU_YR_PER_KMS)
-                        ti.atomic_add(self.gas.kp_Rp[3], ti.cast(self.gas.m[p] * dEs, ti.f64))
-                        th0 = 0.5 * w0.dot(w0)
-                        th1 = th0 + dEs - dKm
-                        thc = ti.max(th1, 0.25 * th0)
-                        rb = -self.gas.m[p] * ((thc - th1) + (dK - dKm))
-                        ti.atomic_add(self.gas.kp_R[None], ti.cast(rb, ti.f64))
-                        ti.atomic_add(self.gas.kp_Rp[0], ti.cast(rb, ti.f64))
-                        w1 = w0
-                        if th0 > 0:
-                            w1 = w0 * self.gas.sqrt_ratio(thc, th0)
-                        elif thc > 0:
-                            w1 = ti.sqrt(2.0 * thc) * self.gas.iso()
-                        self.gas.v[p] = v1; self.gas.w[p] = w1
-                    # diagnostic: work of the gravity kick at the mean velocity over the whole
-                    # kick (gravity + pressure), so that gravity and pressure work add up to
-                    # the kick's kinetic-energy change (with the gravity-only velocities a core
-                    # near equilibrium books +-m (g h)^2 / 2 per kick on each side)
-                    ti.atomic_add(self.gas.kp_Rp[4], ti.cast(0.5 * self.gas.m[p] * (vg0 + self.gas.v[p]).dot(dvg), ti.f64))
+            c = self._kick_one(p, tau, unit)
+            if c[0] != 0:
+                ti.atomic_add(self.gas.kp_R[None], c[0])
+            if c[1] != 0:
+                ti.atomic_add(self.gas.kp_Rp[0], c[1])
+            if c[2] != 0:
+                ti.atomic_add(self.gas.kp_Rp[1], c[2])
+            if c[3] != 0:
+                ti.atomic_add(self.gas.kp_Rp[3], c[3])
+            if c[4] != 0:
+                ti.atomic_add(self.gas.kp_Rp[4], c[4])
+
+    @ti.func
+    def _k_kick_t(self, tau, unit):
+        # --kick-sums tree (opt-in, 6 Dec; PRINCIPLES rule 8): KS_TT threads each kick every
+        # KS_TT-th particle and keep private float64 totals of the five ledger entries; one
+        # block of KS_TU threads then adds them in shared memory, and its thread 0 adds the
+        # results to the ledger with a plain read-modify-write (one writer, so no atomic).
+        # Same per-particle arithmetic as _k_kick; only the order of the float64 sums differs
+        # (round-off).  On an RTX 5090 the atomic version cost ~3.9 ms per launch.
+        n = self.gas.n[None]
+        nk = (n + KS_TT - 1) // KS_TT
+        for t in range(KS_TT):
+            a = ti.Vector([0.0, 0.0, 0.0, 0.0, 0.0], dt=ti.f64)
+            for kk in range(nk):
+                p = t + kk * KS_TT
+                if p < n:
+                    a += self._kick_one(p, tau, unit)
+            for j in ti.static(range(5)):
+                self.gas.kpart[j * KS_TT + t] = a[j]
+        ti.loop_config(block_dim=KS_TU)
+        for u in range(KS_TU):
+            sh = ti.simt.block.SharedArray((5 * KS_TU,), ti.f64)
+            for j in ti.static(range(5)):
+                b = ti.cast(0.0, ti.f64)
+                for k in range(KS_TT // KS_TU):
+                    b += self.gas.kpart[j * KS_TT + u + k * KS_TU]
+                sh[j * KS_TU + u] = b
+            ti.simt.block.sync()
+            st = KS_TU // 2
+            while st > 0:
+                if u < st:
+                    for j in ti.static(range(5)):
+                        # not +=: Taichi compiles += on shared memory as an atomic add
+                        sh[j * KS_TU + u] = sh[j * KS_TU + u] + sh[j * KS_TU + u + st]
+                ti.simt.block.sync()
+                st //= 2
+            if u == 0:
+                self.gas.kp_R[None] = self.gas.kp_R[None] + sh[0]
+                self.gas.kp_Rp[0] = self.gas.kp_Rp[0] + sh[KS_TU]
+                self.gas.kp_Rp[1] = self.gas.kp_Rp[1] + sh[2 * KS_TU]
+                self.gas.kp_Rp[3] = self.gas.kp_Rp[3] + sh[3 * KS_TU]
+                self.gas.kp_Rp[4] = self.gas.kp_Rp[4] + sh[4 * KS_TU]
+
+    @ti.func
+    def _kick_one(self, p, tau, unit):
+        """the half kick of particle p, if its leaf is this level and its step starts or ends
+        at tau; returns its float64 ledger contributions (kp_R, kp_Rp[0], kp_Rp[1],
+        kp_Rp[3], kp_Rp[4])"""
+        c = ti.Vector([0.0, 0.0, 0.0, 0.0, 0.0], dt=ti.f64)
+        if self.gas.lev_leaf[p] == self.level and self.gas.m[p] > 0:
+            r = self.gas.rung[p]
+            if tau % (1 << r) == 0:
+                h = 0.5 * unit * ti.cast(1 << r, ti.f32)
+                vg0 = self.gas.v[p]
+                dvg = self.grav_acc(p) * h / AU_YR_PER_KMS
+                self.gas.v[p] += dvg
+                if self.gas.kp[p] > 0.5 and self.gas.kp_req[None] == 2:
+                    # SPH pressure: pair force on the bulk motion, P dV + viscous heating of the
+                    # random motion (energy exact in the pair sums); only a floor is booked
+                    v0 = self.gas.v[p]; w0 = self.gas.w[p]
+                    ah = self.gas.akp[p] * (h * AU_YR_PER_KMS)
+                    self.gas.v[p] = v0 + ah
+                    th0 = 0.5 * w0.dot(w0)
+                    # the heating rate ekp is minus the pair work at the force-time velocity vf;
+                    # the work actually done in this kick is ah.vbar, vbar the mean velocity over
+                    # the whole kick (gravity + pressure).  The difference comes out of the
+                    # random motion; then energy is exact for the pair sums at any step size.
+                    # (vbar must include the gravity kick: with vbar - vf = ah/2 only, a core in
+                    # equilibrium, where gravity and pressure kicks cancel, was heated by
+                    # |g|^2 h^2 every kick)
+                    vf = self.gas.vkp[p]
+                    vbar = 0.5 * (vg0 + v0 + ah)
+                    if ti.static(KP_OLD_DKX):
+                        vbar = v0 + 0.5 * ah
+                    dKx = (vbar - vf).dot(ah)
+                    th1 = th0 + self.gas.ekp[p] * (h * AU_YR_PER_KMS) - dKx
+                    c[3] += ti.cast(self.gas.m[p] * (th1 - th0), ti.f64)
+                    thc = ti.max(th1, 0.25 * th0)
+                    c[0] += -ti.cast(self.gas.m[p] * (thc - th1), ti.f64)
+                    c[1] += -ti.cast(self.gas.m[p] * (thc - th1), ti.f64)
+                    if th0 > 0:
+                        self.gas.w[p] = w0 * self.gas.sqrt_ratio(thc, th0)
+                    elif thc > 0:
+                        self.gas.w[p] = ti.sqrt(2.0 * thc) * self.gas.iso()
+                elif self.gas.kp_req[None] == 2 and self.gas.kp[p] < 0.5:
+                    # SPH: a free-streaming particle next to kinetic-pressure ones takes its
+                    # share of their pair forces.  Its own P dV term and the part of the work
+                    # done on its thermal (not mean) velocity go to the energy correction kp_R
+                    # The energy it should gain beyond the kick's own work (its P dV term,
+                    # minus the work on its thermal velocity) changes its own thermal
+                    # (peculiar) speed about the cell's mean flow; only what the floor holds
+                    # back goes to kp_R
+                    ah = self.gas.akp[p] * (h * AU_YR_PER_KMS)
+                    if ah.dot(ah) > 0 or self.gas.ekp[p] != 0:
+                        v0 = self.gas.v[p]
+                        vr_ = v0 + ah
+                        vbar = 0.5 * (vg0 + vr_)
+                        dEth = self.gas.ekp[p] * (h * AU_YR_PER_KMS) - (vbar - self.gas.vkp[p]).dot(ah)
+                        ub = self.gas.ubar[p] + ah
+                        dv = vr_ - ub
+                        th0 = 0.5 * dv.dot(dv)
+                        thc = ti.max(th0 + dEth, 0.25 * th0)
+                        v1 = vr_
+                        if th0 > 1e-12:
+                            v1 = ub + dv * self.gas.sqrt_ratio(thc, th0)
+                        self.gas.v[p] = v1
+                        rb = self.gas.m[p] * (dEth - 0.5 * (v1.dot(v1) - vr_.dot(vr_)))
+                        c[0] += ti.cast(rb, ti.f64)
+                        c[2] += ti.cast(rb, ti.f64)
+                elif self.gas.kp[p] > 0.5:
+                    # pressure force on the bulk motion.  The particle's total energy
+                    # changes by the mesh's energy flux, -div(Pi.u)/rho (conservative:
+                    # it only moves energy between cells); what the force did not put
+                    # into the bulk motion goes into (or comes out of) the random motion
+                    # (the P dV heating).  Only the floor on the random motion is booked.
+                    v0 = self.gas.v[p]; w0 = self.gas.w[p]
+                    ah = self.gas.akp[p] * (h * AU_YR_PER_KMS)
+                    v1 = v0 + ah
+                    dK = 0.5 * (v1.dot(v1) - v0.dot(v0))
+                    # the work on the local mean flow: the particle's own deviation from
+                    # it does work of random sign, booked (sums to ~0) instead of heating
+                    ub = self.gas.ubar[p]
+                    dKm = ub.dot(ah) + 0.5 * ah.dot(ah)
+                    dEs = self.gas.ekp[p] * (h * AU_YR_PER_KMS)
+                    c[3] += ti.cast(self.gas.m[p] * dEs, ti.f64)
+                    th0 = 0.5 * w0.dot(w0)
+                    th1 = th0 + dEs - dKm
+                    thc = ti.max(th1, 0.25 * th0)
+                    rb = -self.gas.m[p] * ((thc - th1) + (dK - dKm))
+                    c[0] += ti.cast(rb, ti.f64)
+                    c[1] += ti.cast(rb, ti.f64)
+                    w1 = w0
+                    if th0 > 0:
+                        w1 = w0 * self.gas.sqrt_ratio(thc, th0)
+                    elif thc > 0:
+                        w1 = ti.sqrt(2.0 * thc) * self.gas.iso()
+                    self.gas.v[p] = v1; self.gas.w[p] = w1
+                # diagnostic: work of the gravity kick at the mean velocity over the whole
+                # kick (gravity + pressure), so that gravity and pressure work add up to
+                # the kick's kinetic-energy change (with the gravity-only velocities a core
+                # near equilibrium books +-m (g h)^2 / 2 per kick on each side)
+                c[4] += ti.cast(0.5 * self.gas.m[p] * (vg0 + self.gas.v[p]).dot(dvg), ti.f64)
+        return c
 
     @ti.func
     def green_at(self, d):

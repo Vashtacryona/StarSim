@@ -124,7 +124,7 @@ Run from the project root; all take `STARSIM_ARCH=cuda` to use the GPU (default 
 * GPU portability (6 Dec): t_reduce.py (speed of each way of writing a grid sum, incl. the
   tree sum), t_ptx.py (PTX target + f64 atomic of one kernel), t_ptxscan.py (one big step,
   every compiled kernel: which use f64 atomics; PASS if the radiation CG has none; env
-  RADSUMS), t_radsums.py (--rad-sums tree vs original: round-off, accuracy vs a converged
+  RADSUMS, KICKSUMS), t_radsums.py (--rad-sums tree vs original: round-off, accuracy vs a converged
   reference, speed).  t_gpumode.py OPTS takes name=value (OPTS=rad_sums=tree).
 * t_speed.py NBIG - from a checkpoint: time-step limits per level, profile per substep
   (SPH stages timed separately), SPH candidates scanned per particle.  NBIG=0: just the
@@ -248,7 +248,9 @@ Run from the project root; all take `STARSIM_ARCH=cuda` to use the GPU (default 
   6 Dec evening, RTX 5090: --rad-sums tree 1158 -> 225 ms per substep (5.1x, same physics);
   Quadrants emits native sm_120 f64 atomics that are just as slow, so the hardware, not the
   compiler, was the main cause; Quadrants gives no extra speed (NEXT_STEPS "RTX 5090:
-  --rad-sums tree measured").
+  --rad-sums tree measured").  `--kick-sums tree` (opt-in, 6 Dec night): the kick energy ledger
+  (kick_rung, ~half the 5090 GPU time after --rad-sums tree) without float64 atomics; 1050:
+  PTX clean, A/B PASS (7.6e-6 |Egrav|); 5090 speed not yet measured.
 * GPU memory: the run crashed twice (3 Dec 01:15, 01:40) adding the 13th level -
   allocations above ~2.7 GB fail intermittently on this card.  The packed radiation
   solver is now sized to the thick levels (~190 MB less).  More savings listed in

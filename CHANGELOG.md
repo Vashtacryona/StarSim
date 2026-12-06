@@ -4,6 +4,28 @@ What changed, why, and how it was checked.  Newest first.  Status: **default** (
 every run), **opt-in** (needs a flag), **test only**.  Details and numbers are in
 NEXT_STEPS.md under the same dates; the owner's requirements are in PRINCIPLES.md.
 
+## 6 Dec 2026 - `--kick-sums tree`: kick energy ledger without float64 atomics (opt-in)
+
+* What: Mesh.kick_rung's per-particle body is now one function, `_kick_one`, returning the
+  particle's five float64 ledger contributions (kp_R, kp_Rp[0], kp_Rp[1], kp_Rp[3], kp_Rp[4]);
+  the physics is unchanged and in one place.  Default (`atomic`, the original): one atomic
+  add per contribution, as before.  `--kick-sums tree`: kick_rung_t / kick_all_t (with
+  --lev-loops), 65536 threads each kick every 65536th particle with private float64 totals,
+  then one 256-thread block adds them in shared memory; thread 0 adds the result to the
+  ledger with a plain read-modify-write.  New field Gas.kpart (2.6 MB).  Stored in
+  config.json, can be set on resume.  Tools: t_ptxscan.py KICKSUMS, bench_gpu.py KICKSUMS,
+  t_gpumode.py / t_qdstep.py OPTS=kick_sums=tree.
+* Why: RTX 5090 profile with --rad-sums tree: kick_rung's float64 atomic ledger adds took
+  ~100 of the ~212 ms GPU time per substep (NEXT_STEPS "5090 profile"); PRINCIPLES rule 8.
+* Check (GTX 1050, fhc_100k ckpt 28838; NEXT_STEPS "--kick-sums tree"): t_ptxscan KICKSUMS=tree:
+  no float64 atomics in the kick kernels (12 other kernels left); refactor, default path, CPU
+  1 big step vs before the change: same rho_c, T_c 1569.5653 vs 1569.5646 K, Etot difference
+  9.8e-8 |Egrav| (Taichi vs Quadrants on the CPU: 5.5e-8); t_gpumode C, 2 big steps atomic vs
+  tree: PASS (dEtot difference 7.6e-6 |Egrav|, same rho_c and T_c), same speed on the 1050
+  (310 vs 307 s); CLI `--resume ... --kick-sums tree`: stored in config.json, step 28904 the
+  same as the original log.  Speed on the 5090 not yet measured.
+* Status: opt-in.  Recommended with --rad-sums tree on newer GPUs once measured there.
+
 ## 6 Dec 2026 - RTX 5090: --rad-sums tree 5.1x faster; Quadrants checked on the GPU (measurement)
 
 * What: no code change (qd_shim.py now runs scripts by absolute path, found on the 5090).

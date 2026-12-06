@@ -1561,3 +1561,23 @@ GPU time by task (ms per substep):
 * radiation CG update_t 8.9 ms (297 launches) - already atomic-free.
 Estimate if kick_rung's sums go: ~225 -> ~130-150 ms per substep (not measured).
 
+## --kick-sums tree (6 Dec, GTX 1050, fhc_100k ckpt 28838)
+Why: the 5090 profile above (kick_rung float64 ledger atomics ~100 ms of ~212 ms GPU time
+per substep).  Design as --rad-sums tree: 65536 threads, private float64 totals of the five
+ledger entries, one 256-thread shared-memory block, one plain write per entry.
+* t_ptxscan.py KICKSUMS=tree: kick kernels have no float64 atomics.  Still with them (12):
+  _rad_energy, add_spread, apply_dEq, drift, fld_exchange, kp_collide, kp_energy, kp_switch,
+  potential_energy, shell_stats, sum_E_unc, thermal.
+* Refactor check (the default path is the same physics): CPU, 1 big step (t_qdstep.py),
+  before / after: rho_c 2.045788e-08 both, T_c 1569.5646 / 1569.5653 K, Etot -3.53968151e41 /
+  -3.53968659e41 (9.8e-8 of |Egrav|; for scale, Taichi vs Quadrants on the CPU: 5.5e-8).
+  Not bit-identical: multithreaded atomic sums on the CPU are not ordered either.
+* GPU A/B (t_gpumode.py C, OPTS=kick_sums=tree, 2 big steps): atomic dEtot -1.408e38, tree
+  -1.015e38; difference 7.6e-6 of |Egrav| (PASS < 3e-4; --rad-sums tree gave 3.4e-6); same
+  rho_c 2.114e-08, T_c 1578.8 K, 184 substeps; wall 310 vs 307 s.  The two-step drift itself
+  differs by ~28% (rad-sums A/B: ~12%; original run to run: -1.431e38 vs -1.408e38) - the
+  trajectories separate after round-off, watch it in longer runs.
+* CLI resume with --kick-sums tree: stored, step 28904 the same line as the original log.
+* 5090 speed: to measure (bench_gpu.py KICKSUMS=tree RADSUMS=tree).  Expected from the
+  profile ~225 -> ~130-150 ms per substep at 100k.
+
