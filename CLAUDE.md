@@ -250,7 +250,9 @@ Run from the project root; all take `STARSIM_ARCH=cuda` to use the GPU (default 
   compiler, was the main cause; Quadrants gives no extra speed (NEXT_STEPS "RTX 5090:
   --rad-sums tree measured").  `--kick-sums tree` (opt-in, 6 Dec night): the kick energy ledger
   (kick_rung, ~half the 5090 GPU time after --rad-sums tree) without float64 atomics; 1050:
-  PTX clean, A/B PASS (7.6e-6 |Egrav|); 5090 speed not yet measured.
+  PTX clean, A/B PASS (7.6e-6 |Egrav|); 5090 with both flags: 119 ms per substep at 100k
+  (225 with --rad-sums tree alone; 1050: 1152), 121 yr/h.  A100 measured slower than the 5090
+  (389 ms, rad tree only): not worth renting for speed.
 * GPU memory: the run crashed twice (3 Dec 01:15, 01:40) adding the 13th level -
   allocations above ~2.7 GB fail intermittently on this card.  The packed radiation
   solver is now sized to the thick levels (~190 MB less).  More savings listed in

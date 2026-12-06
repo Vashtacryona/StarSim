@@ -1602,3 +1602,15 @@ Conclusion: as predicted, the A100 is slower than the 5090 for starsim (mostly f
 memory traffic once the atomics are gone; 5x less f32 throughput); not worth renting for
 speed.  --kick-sums tree there: to measure (KICKSUMS=tree).
 
+### --kick-sums tree measured on the RTX 5090 (6 Dec night)
+bench_gpu.py, 100k, ckpt 28838, RADSUMS=tree KICKSUMS=tree, profiler off: timed big step 120
+substeps, 14.2 s = **119 ms per substep, 121 simulated yr per hour** (rad tree only, same 120
+substeps, t_qdstep.py step 2: 27 s = 225 ms).  1.9x from the kick sums, better than the
+~130-150 ms estimated from the profile; with both flags 9.7x the original 5090 (1158 ms) and
+9.7x the GTX 1050 (1152 ms).  Stage profile (ms): radiation 49, kinetic pressure 40, gravity
+11, collisions 11, kick+drift 1.4, timestep 1.6.  The stage times are taken at host syncs, so
+queued GPU work is booked to whichever stage waits first: the slow kicks had also inflated
+"timestep" (56 ms) and "radiation" (107 ms) before; only the total is a fair comparison.
+Next candidates (from the earlier profile): SPH neighbour-list build (_nl_build, ~30 ms per
+substep), ~5000 launches per substep (~11 us each), the 12 remaining f64-atomic kernels.
+

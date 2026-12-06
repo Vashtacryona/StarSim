@@ -23,8 +23,9 @@ NEXT_STEPS.md under the same dates; the owner's requirements are in PRINCIPLES.m
   9.8e-8 |Egrav| (Taichi vs Quadrants on the CPU: 5.5e-8); t_gpumode C, 2 big steps atomic vs
   tree: PASS (dEtot difference 7.6e-6 |Egrav|, same rho_c and T_c), same speed on the 1050
   (310 vs 307 s); CLI `--resume ... --kick-sums tree`: stored in config.json, step 28904 the
-  same as the original log.  Speed on the 5090 not yet measured.
-* Status: opt-in.  Recommended with --rad-sums tree on newer GPUs once measured there.
+  same as the original log.  RTX 5090 (bench_gpu.py, same 100k checkpoint, with --rad-sums
+  tree): 225 -> 119 ms per substep (1.9x), 121 simulated yr per hour.
+* Status: opt-in.  Recommended together with --rad-sums tree for runs on newer GPUs.
 
 ## 6 Dec 2026 - RTX 5090: --rad-sums tree 5.1x faster; Quadrants checked on the GPU (measurement)
 
