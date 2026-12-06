@@ -1581,3 +1581,24 @@ ledger entries, one 256-thread shared-memory block, one plain write per entry.
 * 5090 speed: to measure (bench_gpu.py KICKSUMS=tree RADSUMS=tree).  Expected from the
   profile ~225 -> ~130-150 ms per substep at 100k.
 
+## A100 SXM4 40GB measured (6 Dec night, vast.ai, driver 570, sm_80 - a target Taichi 1.7.4 knows)
+t_reduce.py, ms per sum over 2M cells (5090 / 3090 for comparison where measured):
+| pattern | A100 | 5090 | 3090 |
+|---|---|---|---|
+| copy | 0.061 | 0.021 | - |
+| local f64 + store | 2.57 | 1.27 | ~0.6 |
+| f64 atomic 0-D | 1.98 | 1.27 | ~0.6 |
+| f32 atomic 0-D | 0.072 | 0.045 | - |
+| tree f64, no atomics | 0.041 | 0.043 | - |
+| f64 atomic max | 2.15 | - | - |
+Same-address float64 atomic sums are slower still on the data-centre A100 (native
+atomics, fast f64 arithmetic) than on the 5090: the cost is the serialisation of one
+address, not f64 arithmetic speed or the compiler.  Tree sums: 0.041 ms on every card.
+Launch overhead 27 us (5090 rental: 11.5 us; depends on the host CPU).
+bench_gpu.py, 100k, ckpt 28838, --rad-sums tree (kick sums atomic), profiler off: 389 ms per
+substep, 36.7 yr/h (5090: 225 ms; GTX 1050: 1152; 3090 without tree: 606).  Stage profile
+(ms): radiation 112, timestep 84, kick+drift 83, kinetic pressure 63, gravity 20.
+Conclusion: as predicted, the A100 is slower than the 5090 for starsim (mostly f32 work and
+memory traffic once the atomics are gone; 5x less f32 throughput); not worth renting for
+speed.  --kick-sums tree there: to measure (KICKSUMS=tree).
+
