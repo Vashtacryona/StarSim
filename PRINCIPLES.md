@@ -32,6 +32,16 @@ plainly (in the code, the README and CHANGELOG.md).
    only tested on the CPU, or when an earlier explanation was wrong.
 7. **Old checkpoints keep loading** after code changes, and settings that can safely
    change mid-run (time-step factors, splitting limits) can be changed on resume.
+8. **New code must stay fast on newer GPUs** (owner, 5 Dec 2026).  Taichi 1.7.4's
+   compiler knows NVIDIA chips only up to sm_86 (RTX 30xx, A100); on newer ones (RTX
+   40xx sm_89, H100 sm_90, RTX 50xx sm_120) it emulates the 64-bit atomic add with a slow
+   compare-and-swap loop: every float64 sum (`+=` into a field, or a local f64
+   accumulator in a parallel loop) cost ~1.3 ms per kernel on an RTX 5090
+   (GPU_5090_SUMMARY.md).  So new kernels must not use float64 atomic adds: use float32
+   where its accuracy is shown to be enough, or a float64 sum written without atomics
+   (per-thread partial sums + further passes), or an integer atomic.  Checked by the
+   compiled code (no `atom.add.f64`, tools/t_ptx.py approach), recorded in CHANGELOG.
+   Existing code is not yet converted (planned before moving to a newer GPU).
 
 ## Practical setup
 

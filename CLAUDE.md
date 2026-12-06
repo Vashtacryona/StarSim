@@ -17,6 +17,9 @@ conversation until 1 Dec 2026; this file carries over what that conversation kne
 * **Test before recommending**, with tests that can fail; record the result.
 * **Be honest**: report failures, CPU-only checks, and earlier explanations that turned
   out wrong.  The owner values this more than optimism.
+* **New GPU code must avoid float64 atomic adds** (owner, 5 Dec; PRINCIPLES.md rule 8):
+  slow on RTX 40xx/50xx/H100 with Taichi 1.7.4.  Check the compiled PTX for
+  `atom.add.f64` (tools/t_ptx.py shows how); old code still has ~70 such sums.
 * For every change: a CHANGELOG.md entry (what / why / check / status), notes with
   numbers in NEXT_STEPS.md for anything investigative, then suggest a git commit.
 * The owner often leaves work running overnight ("I'm going to sleep") and expects
