@@ -17,7 +17,8 @@
 #    per big step.  The two runs separate by round-off growth (chaotic particle dynamics), so
 #    PASS is judged on the energy: |dEtot(options) - dEtot(original)| < 3e-4 |Egrav|.
 #    Run C on its own (PARTS=C; A/B would hold GPU memory in the parent).  env OPTS (comma list
-#    of the options turned on, default all four), TIMEOUT s per child (default 1800: FAIL).
+#    of the options turned on, default all four; name=value for a value other than True, e.g.
+#    OPTS=rad_sums=tree), TIMEOUT s per child (default 1800: FAIL).
 import os as _o, sys as _s
 _s.path.insert(0, _o.path.dirname(_o.path.dirname(_o.path.abspath(__file__))))
 import json, time, subprocess
@@ -206,7 +207,8 @@ if 'C' in PARTS:
         print(msg, flush=True); summary.append(msg)
     else:
         tag = _o.environ['T_GPUMODE_CHILD']
-        opts = {} if tag == 'orig' else {k: True for k in OPTS}
+        opts = {} if tag == 'orig' else dict((k.split('=', 1)[0], k.split('=', 1)[1]) if '=' in k else (k, True)
+                                             for k in OPTS)
         ti, sim = setup(opts, profile=True)
         sim.prof.report = lambda reset=True: ""
         tw = time.perf_counter()

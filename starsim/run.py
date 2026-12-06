@@ -525,7 +525,7 @@ def default_config(a):
                 rad_rtol=a.rad_rtol if a.rad_rtol is not None else 1e-4,
                 fast_radiation=a.fast_radiation != "off",
                 rad_fused=a.rad_fused == "on",
-                rad_precond=a.rad_precond or "jacobi",
+                rad_precond=a.rad_precond or "jacobi", rad_sums=a.rad_sums or "atomic",
                 lev_loops=a.lev_loops == "on", gpu_gravity=a.gpu_gravity == "on",
                 few_reads=a.few_reads == "on",
                 grav_split=a.grav_split or "cell", exact_rounding=a.exact_rounding == "on",
@@ -633,6 +633,12 @@ def main(argv=None):
                          "radiation solve.  jacobi (default): diagonal.  mg: a multigrid V-cycle on each "
                          "level - fewer iterations, more work per iteration.  Same equations and the same "
                          "convergence test (--rad-rtol).  Kept by the run once set")
+    ap.add_argument("--rad-sums", choices=["atomic", "tree"], default=None,
+                    help="(opt-in, experimental, 6 Dec) with --fast-radiation: how the solver's "
+                         "float64 sums are formed.  atomic (default, the original): atomic adds, fast on "
+                         "the GTX 1050 but slow on RTX 3090 and emulated on GPUs newer than Taichi knows "
+                         "(RTX 40xx/50xx, H100).  tree: three passes without atomics, fixed order (the "
+                         "same scalars every run).  Same equations, same accuracy.  Kept by the run once set")
     ap.add_argument("--lev-loops", choices=["on", "off"], default=None,
                     help="(opt-in, experimental, 5 Dec) the per-level GPU loops of the deposit (mass, level "
                          "labels, statistics), the kicks and the collision locals in one kernel call for "
@@ -750,6 +756,7 @@ def main(argv=None):
         if a.fast_radiation is not None: cfg["fast_radiation"] = a.fast_radiation == "on"
         if a.rad_fused is not None: cfg["rad_fused"] = a.rad_fused == "on"
         if a.rad_precond is not None: cfg["rad_precond"] = a.rad_precond
+        if a.rad_sums is not None: cfg["rad_sums"] = a.rad_sums
         for _k in ("lev_loops", "gpu_gravity", "few_reads"):
             if getattr(a, _k) is not None: cfg[_k] = getattr(a, _k) == "on"
         if a.cfl is not None: cfg["cfl"] = a.cfl
@@ -797,6 +804,7 @@ def main(argv=None):
     sim.H.fast_radiation = bool(cfg.get("fast_radiation", False))   # runs before 4 Dec: off unless given
     sim.H.rad_fused = bool(cfg.get("rad_fused", False))
     sim.H.rad_precond = cfg.get("rad_precond", "jacobi") or "jacobi"
+    sim.H.rad_sums = cfg.get("rad_sums", "atomic") or "atomic"
     for _k in ("lev_loops", "gpu_gravity", "few_reads"):
         setattr(sim.H, _k, bool(cfg.get(_k, False)))
     _on = [k.replace("_", "-") for k in ("lev_loops", "gpu_gravity", "few_reads") if getattr(sim.H, k)]
@@ -871,9 +879,9 @@ def main(argv=None):
         print("time steps from the gas's bulk + sound speed (robust against single fast particles)")
     if sim.H.fast_radiation:
         print("fast radiation solver (all thick levels in one set of arrays)")
-        if sim.H.rad_fused or sim.H.rad_precond != "jacobi":
+        if sim.H.rad_fused or sim.H.rad_precond != "jacobi" or sim.H.rad_sums != "atomic":
             print(f"  experimental options: fused CG {'on' if sim.H.rad_fused else 'off'}, "
-                  f"preconditioner {sim.H.rad_precond}")
+                  f"preconditioner {sim.H.rad_precond}, sums {sim.H.rad_sums}")
     if a.experimental_fast:
         print("experimental speed-ups on (device-side solver scalars, partial statistics)")
     keys = Keys(); keep_awake(True)

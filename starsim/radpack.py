@@ -21,16 +21,26 @@ import taichi as ti
 
 @ti.data_oriented
 class PackedSolver:
-    def __init__(self, N, L, fp, fused=False, precond="jacobi", mg_sweeps=1, mg_coarse=8, mg_omega=0.8):
+    TT, TU = 65536, 256                              # --rad-sums tree: threads of passes 1 and 2
+
+    def __init__(self, N, L, fp, fused=False, precond="jacobi", mg_sweeps=1, mg_coarse=8, mg_omega=0.8,
+                 sums="atomic"):
         """fused: CG with two kernels per iteration (opt-in, 5 Dec; see solve()).
         precond: "jacobi" (diagonal, the original) or "mg" (opt-in, 5 Dec: a multigrid
         V-cycle per level, see _mg_apply).
+        sums: "atomic" (the original: kernel-local float64 accumulators, which Taichi turns
+        into float64 atomic adds) or "tree" (opt-in, 6 Dec: the sums and the maximum of
+        resid_precond, dot_pAp, update and rel in three passes without atomics, in a fixed
+        order; see _tree_finish).  Float64 atomics are slow on RTX 3090 (~0.6 ms per sum)
+        and emulated on GPUs newer than Taichi 1.7.4 knows (RTX 40xx/50xx, ~1.3 ms).
         arrays for L levels, in their own SNode tree so that release() can free them
         (Hierarchy sizes L to the thick levels plus a little room and rebuilds when
         more levels become thick; until 3 Dec it allocated all max_levels, ~290 MB
         for 20 levels at N = 64, and the next refinement level then failed to allocate)"""
         self.N, self.L = N, L
         self.fused, self.precond = bool(fused), precond
+        assert sums in ("atomic", "tree"), sums
+        self.sums = sums
         self.mg_sweeps, self.mg_coarse, self.mg_omega = int(mg_sweeps), int(mg_coarse), float(mg_omega)
         sh = (L, N, N, N)
         fb = ti.FieldsBuilder()
@@ -50,6 +60,8 @@ class PackedSolver:
         self.nif = ti.field(ti.i32)
         fb.place(self.nif)
         self.S = f(ti.f64, 0, (8,))                  # 0 rz, 1 pAp, 2 rz_new, 3 max rel. residual
+        if sums == "tree":
+            self.part = f(ti.f64, 0, (self.TT,))     # pass-1 partial sums (one per thread)
         if self.fused:
             self.p2 = f()                            # second direction buffer (old p -> new p)
             # fused CG scalars as 0-D fields: Taichi reduces atomic sums into a 0-D field per
@@ -236,6 +248,154 @@ class PackedSolver:
             d = self.diag[J4] * ti.max(ti.abs(self.x[J4]), Ef)
             ti.atomic_max(m, ti.cast(ti.abs(self.r[J4]) / ti.max(d, 1e-37), ti.f64))
         self.S[3] = m
+
+    # ---------------------------------------------------------------- tree sums (opt-in)
+    # --rad-sums tree (6 Dec): the same four CG kernels with their float64 sum (max for rel)
+    # done without atomics.  Pass 1: TT threads; thread t does the per-cell work of cells
+    # t, t + TT, t + 2 TT, ... (flat index over (level, i, j, k): neighbouring threads touch
+    # neighbouring cells) and adds its cells' terms in a private float64 total, stored in
+    # part[t].  Passes 2+3 (one thread block, _tree_finish): TU threads each add TT/TU of
+    # those, then a shared-memory tree combines the TU results.  No atomic instructions, and
+    # the order of the additions is fixed (the rest of the solve is still not bit-reproducible:
+    # float32 atomic adds at the level interfaces in matvec and make_diag).
+    @ti.func
+    def _cell(self, i):
+        N = self.N
+        return ti.Vector([i // (N * N * N), (i // (N * N)) % N, (i // N) % N, i % N])
+
+    @ti.func
+    def _tree_finish(self, slot, mx: ti.template()):
+        """passes 2 and 3 in one GPU task: one thread block of TU threads; thread u adds
+        part[u], part[u + TU], ... (or takes their maximum), then the block combines its TU
+        results in shared memory, halving each round (no atomics), and thread 0 stores
+        S[slot].  (A version with a separate one-thread pass 3 needed one more launch per
+        sum - 0.1 ms each under Windows.)"""
+        ti.loop_config(block_dim=self.TU)
+        for u in range(self.TU):
+            sh = ti.simt.block.SharedArray((self.TU,), ti.f64)
+            a = ti.cast(0.0, ti.f64)
+            for k in range(self.TT // self.TU):
+                v = self.part[u + k * self.TU]
+                if ti.static(mx):
+                    a = ti.max(a, v)
+                else:
+                    a += v
+            sh[u] = a
+            ti.simt.block.sync()
+            st = self.TU // 2
+            while st > 0:
+                if u < st:
+                    if ti.static(mx):
+                        sh[u] = ti.max(sh[u], sh[u + st])
+                    else:
+                        sh[u] = sh[u] + sh[u + st]     # not +=: Taichi makes += on shared memory atomic
+                ti.simt.block.sync()
+                st //= 2
+            if u == 0:
+                self.S[slot] = sh[0]
+
+    @ti.kernel
+    def resid_precond_t(self, nl: ti.i32, restart: ti.i32, prec: ti.i32):
+        """resid_precond with the tree sum"""
+        M = nl * self.N * self.N * self.N
+        nk = (M + self.TT - 1) // self.TT
+        for t in range(self.TT):
+            a = ti.cast(0.0, ti.f64)
+            for kk in range(nk):
+                i = t + kk * self.TT
+                if i < M:
+                    J4 = self._cell(i)
+                    r = self.rhs[J4] - self.Ap[J4] if self.mask[J4] == 1 else 0.0
+                    self.r[J4] = r
+                    if prec == 1:
+                        z = r / self.diag[J4]
+                        self.z[J4] = z
+                        if restart == 1:
+                            self.p[J4] = z
+                        a += ti.cast(r, ti.f64) * ti.cast(z, ti.f64)
+            self.part[t] = a
+            if t == 0:                                 # in the loop: no extra serial task
+                self.S[1] = 0.0; self.S[2] = 0.0; self.S[3] = 0.0
+        self._tree_finish(0, False)
+
+    @ti.kernel
+    def dot_pAp_t(self, nl: ti.i32):
+        """dot_pAp with the tree sum"""
+        M = nl * self.N * self.N * self.N
+        nk = (M + self.TT - 1) // self.TT
+        for t in range(self.TT):
+            a = ti.cast(0.0, ti.f64)
+            for kk in range(nk):
+                i = t + kk * self.TT
+                if i < M:
+                    J4 = self._cell(i)
+                    a += ti.cast(self.p[J4], ti.f64) * ti.cast(self.Ap[J4], ti.f64)
+            self.part[t] = a
+        self._tree_finish(1, False)
+
+    @ti.kernel
+    def update_t(self, nl: ti.i32, prec: ti.i32):
+        """update with the tree sum"""
+        alpha = ti.cast(0.0, ti.f64)
+        if self.S[1] > 0:
+            alpha = self.S[0] / self.S[1]
+        M = nl * self.N * self.N * self.N
+        nk = (M + self.TT - 1) // self.TT
+        for t in range(self.TT):
+            a = ti.cast(0.0, ti.f64)
+            for kk in range(nk):
+                i = t + kk * self.TT
+                if i < M:
+                    J4 = self._cell(i)
+                    self.x[J4] += ti.cast(alpha * ti.cast(self.p[J4], ti.f64), self.x.dtype)
+                    r = self.r[J4] - ti.cast(alpha * ti.cast(self.Ap[J4], ti.f64), self.r.dtype)
+                    self.r[J4] = r
+                    if prec == 1:
+                        z = r / self.diag[J4]
+                        self.z[J4] = z
+                        a += ti.cast(r, ti.f64) * ti.cast(z, ti.f64)
+            self.part[t] = a
+        self._tree_finish(2, False)
+
+    @ti.kernel
+    def rel_t(self, nl: ti.i32, Ef: ti.f32):
+        """rel with the tree maximum"""
+        M = nl * self.N * self.N * self.N
+        nk = (M + self.TT - 1) // self.TT
+        for t in range(self.TT):
+            a = ti.cast(0.0, ti.f64)
+            for kk in range(nk):
+                i = t + kk * self.TT
+                if i < M:
+                    J4 = self._cell(i)
+                    d = self.diag[J4] * ti.max(ti.abs(self.x[J4]), Ef)
+                    a = ti.max(a, ti.cast(ti.abs(self.r[J4]) / ti.max(d, 1e-37), ti.f64))
+            self.part[t] = a
+        self._tree_finish(3, True)
+
+    def _rp(self, nl, restart, prec):
+        if self.sums == "tree":
+            self.resid_precond_t(nl, restart, prec)
+        else:
+            self.resid_precond(nl, restart, prec)
+
+    def _dot(self, nl):
+        if self.sums == "tree":
+            self.dot_pAp_t(nl)
+        else:
+            self.dot_pAp(nl)
+
+    def _upd(self, nl, prec):
+        if self.sums == "tree":
+            self.update_t(nl, prec)
+        else:
+            self.update(nl, prec)
+
+    def _rel(self, nl, Ef):
+        if self.sums == "tree":
+            self.rel_t(nl, Ef)
+        else:
+            self.rel(nl, Ef)
 
     # ---------------------------------------------------------------- fused CG (opt-in)
     # Per iteration two kernels (5 GPU tasks: two one-thread preludes for beta and alpha)
@@ -563,12 +723,12 @@ class PackedSolver:
     def _resid(self, nl, restart):
         """r = rhs - A x, z = M r, S[0] = r.z (p = z on restart)"""
         if self.precond == "mg":
-            self.resid_precond(nl, restart, 0)               # r; S[0..3] = 0
+            self._rp(nl, restart, 0)                         # r; S[0..3] = 0
             self._mg_apply(nl, 0)
             if restart == 1:
                 self.copy_zp(nl)
         else:
-            self.resid_precond(nl, restart, 1)
+            self._rp(nl, restart, 1)
 
     def solve(self, H, levs, dts, maxit=2000, check=8):
         """Same contract as Hierarchy._composite_solve: returns the iteration count,
@@ -601,7 +761,7 @@ class PackedSolver:
                 self._mg_build(nl)
             self.matvec(self.x, self.Ap, nl)
             self._resid(nl, 1)
-            self.rel(nl, Ef)
+            self._rel(nl, Ef)
             r = float(self.S[3])
             it = 0
             fails = 0
@@ -616,7 +776,7 @@ class PackedSolver:
                         self._mg_build(nl)
                     self.matvec(self.x, self.Ap, nl)
                     self._resid(nl, 1)
-                    self.rel(nl, Ef); r = float(self.S[3])
+                    self._rel(nl, Ef); r = float(self.S[3])
                     continue
                 if self.fused:
                     self.seed_f()
@@ -632,8 +792,8 @@ class PackedSolver:
                 else:
                     for _ in range(check):
                         self.matvec(self.p, self.Ap, nl)
-                        self.dot_pAp(nl)
-                        self.update(nl, 0 if mg else 1)
+                        self._dot(nl)
+                        self._upd(nl, 0 if mg else 1)
                         if mg:
                             self._mg_apply(nl, 2)
                         self.newdir(nl)
@@ -651,7 +811,7 @@ class PackedSolver:
                     rz_t = float(self.S[0])
                     if not np.isfinite(rz_t) or abs(rz_t - rz_rec) > 1e-3 * abs(rz_t):
                         self._resid(nl, 1)
-                self.rel(nl, Ef)
+                self._rel(nl, Ef)
                 r = float(self.S[3])
             total += it
             for j, l in enumerate(levs):

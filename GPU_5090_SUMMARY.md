@@ -75,3 +75,11 @@ the explanation is confirmed and the run can start without code changes.
 * Is there a maintained Taichi fork or nightly with a newer LLVM?
 * For option 1: fixed-point int64 or tree sums - which is better for an energy ledger that
   must conserve to ~1e-6 relative over long runs?
+
+## Update 6 Dec
+* RTX 3090 (sm_86): t_ptx `.target sm_86`, `atom.add.f64` (native) - the fallback
+  explanation holds.  But float64 sums still cost ~0.6 ms there (9x a copy): 606 ms per
+  substep, 1.9x the 1050.
+* `--rad-sums tree` (opt-in) now does the radiation solver's sums without atomics; tested
+  on the 1050 (CHANGELOG 6 Dec).  Speed on the 3090 / 5090 still to be measured.
+

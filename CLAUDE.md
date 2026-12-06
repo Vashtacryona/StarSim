@@ -121,6 +121,11 @@ Run from the project root; all take `STARSIM_ARCH=cuda` to use the GPU (default 
   1e-6 reference.  t_radop.py - both solvers' operators and CG reductions compared.
 * python -m starsim.radbench RUN --compare - packed vs default (agreement judged on
   converged solves).
+* GPU portability (6 Dec): t_reduce.py (speed of each way of writing a grid sum, incl. the
+  tree sum), t_ptx.py (PTX target + f64 atomic of one kernel), t_ptxscan.py (one big step,
+  every compiled kernel: which use f64 atomics; PASS if the radiation CG has none; env
+  RADSUMS), t_radsums.py (--rad-sums tree vs original: round-off, accuracy vs a converged
+  reference, speed).  t_gpumode.py OPTS takes name=value (OPTS=rad_sums=tree).
 * t_speed.py NBIG - from a checkpoint: time-step limits per level, profile per substep
   (SPH stages timed separately), SPH candidates scanned per particle.  NBIG=0: just the
   tables (~1 min).  Never profile with `--resume` on a folder whose checkpoints you
@@ -223,6 +228,12 @@ Run from the project root; all take `STARSIM_ARCH=cuda` to use the GPU (default 
   GPU launches (for fast GPUs: measure on the rental); mg 1.7x slower in the run (fewer
   iterations but ~4x cost each) - not recommended.  NEXT_STEPS "Packed radiation: fused CG
   and multigrid tested".
+* 5-6 Dec, rented GPUs (NEXT_STEPS "Rented GPUs", GPU_5090_SUMMARY.md): RTX 5090 no faster
+  than the 1050 (Taichi 1.7.4 does not know sm_120: f64 atomics emulated); RTX 3090 606 ms
+  per substep = 1.9x the 1050, limited by f64 atomic sums in the radiation CG (~0.6 ms each).
+  --fast-gpu / --rad-fused are slower on the 3090.  6 Dec: `--rad-sums tree` (opt-in) does
+  those sums without atomics: same results (t_radsums, t_gpumode C PASS), same speed on the
+  1050, no f64 atomics in the CG (t_ptxscan); expected ~2x on the 3090, not yet measured.
 * GPU memory: the run crashed twice (3 Dec 01:15, 01:40) adding the 13th level -
   allocations above ~2.7 GB fail intermittently on this card.  The packed radiation
   solver is now sized to the thick levels (~190 MB less).  More savings listed in

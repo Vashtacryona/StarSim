@@ -1358,3 +1358,66 @@ microphysics.py (used only for the comparison, not by the particles):
 * Open: isothermal-phase T_c 4-6 K (below the 10 K expected; not explained).  The
   emergent-slope panel has a gap at 1e-7..1e-2 (snapshot spacing).
 
+## Rented GPUs: why the RTX 5090 was no faster, and the RTX 3090 (5-6 Dec)
+
+Details: GPU_5090_SUMMARY.md.  Same checkpoint (fhc_100k ckpt 28838, first core, 100k),
+ms per substep (bench_vast.sh, one timed big step):
+
+| card | original | fused | --fast-gpu | note |
+|---|---|---|---|---|
+| GTX 1050 (sm_61) | 1152 | 1167 | - | laptop |
+| RTX 5090 (sm_120) | 1119 | 1408 | - | f64 sums emulated (unknown target) |
+| RTX 3090 (sm_86) | 606 (23.6 yr/h) | 887 | 739 | f64 atomics native but slow |
+
+3090: second core (ckpt 40862) 1008 ms per substep, 0.023 yr/h.  Empty kernel launch
+28 us (5090 host 12 us, 1050 under Windows ~105 us).  --fast-gpu and --rad-fused are
+slower on the 3090: not to be used there.
+
+tools/t_reduce.py, 2M-cell sum, ms per call:
+
+| pattern | 1050 | 3090 | 5090 |
+|---|---|---|---|
+| copy (no sum) | 0.26-0.52 | 0.069 | 0.021 |
+| f64 local accumulator (solver) | 0.25-0.47 | 0.64 | 1.27 |
+| f64 0-D atomic (fused) | 0.25-0.45 | 0.64 | 1.27 |
+| f32 sums | 0.24-0.35 | 0.06 | 0.045 |
+| tree f64, no atomics (new) | 0.25-0.39 | - | - |
+
+3090 profile (first core, profiler on): update 0.66, dot_pAp 0.56, resid_precond 0.57, rel
+0.48 ms per call vs matvec 0.07: the four f64-sum kernels ~370 ms of 606 per substep.
+t_ptx: 1050 .target sm_61 + atom.add.f64; 3090 .target sm_86 + atom.add.f64 (native).
+Taichi 1.7.4's LLVM 15 lists targets only to sm_86.
+
+## --rad-sums tree (6 Dec, GTX 1050, fhc_100k ckpt 28838)
+
+The packed CG's four sum kernels (resid_precond, dot_pAp, update, rel) with their float64
+sum/max done without atomics (radpack.py, "tree sums").  Pass 1: 65536 threads, each a
+private f64 total over cells t, t+65536, ...; passes 2+3 in one thread block: 256 threads,
+then a shared-memory halving tree.  One pitfall found by the PTX scan: `sh[u] += ...` on a
+shared array compiles to atom.shared.add.f64 (Taichi makes += on non-local memory atomic);
+written as `sh[u] = sh[u] + ...` it is a plain add.
+
+* t_reduce (1050): tree sum as fast as a copy (0.25-0.39 vs 0.26-0.38 ms), error 1.7e-16
+  (atomic sum 2.8e-15); tree max exact.
+* t_radsums (final kernels): stage 1 (tol 1e-6) T vs A E mean 1.0e-8, q 2.0e-7 (A vs A2:
+  7.1e-9, 1.3e-6) PASS; stage 2 (tol 1e-4) vs a converged multigrid reference: T worst E
+  1.4e-6, q 1.1e-3 (A worst 1.7e-6, 1.0e-3) PASS; 2.90 vs 2.91 ms per iteration.
+  Not bit-reproducible (T vs T2 q 1.4e-6, like A vs A2): the sums add in a fixed order now,
+  but matvec and make_diag still use float32 atomic adds at the level interfaces.  (An
+  earlier expectation of identical runs was wrong.)
+* First version (separate one-thread pass 3): same GPU time per sum, but 21% more GPU tasks
+  (5666 vs 4674 per substep) and, at ~0.1 ms per launch under Windows, 1850 vs 1712 ms per
+  substep on the 1050.  Folding passes 2+3 into one block removed the difference.
+* t_ptxscan (one big step, all 659 kernels compiled): the CG kernels (resid_precond_t,
+  dot_pAp_t, update_t, rel_t, matvec, newdir) contain no float64 atomics: PASS.
+  Still with atom.add.f64 elsewhere (13 kernels, inventory for PRINCIPLES rule 8):
+  _rad_energy, add_spread, apply_dEq, drift, fld_exchange, kick_rung, kp_collide,
+  kp_energy, kp_switch, potential_energy, shell_stats, sum_E_unc, thermal.
+* t_gpumode part C (OPTS=rad_sums=tree, 2 big steps, separate processes): PASS, dEtot
+  -1.26e38 vs -1.43e38 (difference 3.4e-6 |Egrav|; the original alone ranged -8.5e37 to
+  -1.70e38 in earlier runs), rho_c 2.1138e-8 both, T_c 1578.83 vs 1578.75; 1.58 s per
+  substep both (1050).
+* Expected on the RTX 3090 (not measured): the four sum kernels from ~370 ms to ~50 ms per
+  substep, i.e. ~606 -> ~270-300 ms (~2x); on RTX 40xx/50xx the main slowdown removed.
+  To measure: bench_vast.sh (first_core_100k_tree, second_core_100k_tree, first_core_500k_tree).
+

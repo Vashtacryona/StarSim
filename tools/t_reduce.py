@@ -5,7 +5,8 @@
 # took 0.013 ms - as if every cell added to one memory word in turn (no per-block reduction).
 # Each pattern below sums x*x over L x N^3 cells (as the solver: f32 data, f64 sum) and is
 # timed against a plain copy kernel of the same size.  PASS per pattern: sum correct to 1e-6.
-# A pattern is "slow" if it takes more than 10x the copy kernel.
+# A pattern is "slow" if it takes more than 10x the copy kernel.  "tree": the atomic-free
+# float64 sum and max of --rad-sums tree (3 passes, no atomics; sum order fixed).
 import os as _o
 import time
 import numpy as np
@@ -77,7 +78,131 @@ def two_stage(nl: ti.i32):                         # f32 partial sums per 64-cel
     S[3] = s
 
 
+TT, TU = 65536, 256                               # tree: threads of pass 1, of pass 2
+part = ti.field(ti.f64, TT)
+part2 = ti.field(ti.f64, TU)
+
+
+@ti.func
+def _tree_finish(slot, mx: ti.template()):
+    for u in range(TU):                            # pass 2: 256 threads, coalesced
+        a = ti.cast(0.0, ti.f64)
+        for k in range(TT // TU):
+            v = part[u + k * TU]
+            if ti.static(mx):
+                a = ti.max(a, v)
+            else:
+                a += v
+        part2[u] = a
+    for _ in range(1):                             # pass 3: one thread
+        a = ti.cast(0.0, ti.f64)
+        for k in range(TU):
+            if ti.static(mx):
+                a = ti.max(a, part2[k])
+            else:
+                a += part2[k]
+        S[slot] = a
+
+
+@ti.func
+def _tree_finish1(slot, mx: ti.template()):
+    # passes 2+3 in one task: one block of TU threads, shared-memory tree (no atomics)
+    ti.loop_config(block_dim=TU)
+    for u in range(TU):
+        sh = ti.simt.block.SharedArray((TU,), ti.f64)
+        a = ti.cast(0.0, ti.f64)
+        for k in range(TT // TU):
+            v = part[u + k * TU]
+            if ti.static(mx):
+                a = ti.max(a, v)
+            else:
+                a += v
+        sh[u] = a
+        ti.simt.block.sync()
+        st = TU // 2
+        while st > 0:
+            if u < st:
+                if ti.static(mx):
+                    sh[u] = ti.max(sh[u], sh[u + st])
+                else:
+                    sh[u] = sh[u] + sh[u + st]         # not +=: that would be an atomic add
+            ti.simt.block.sync()
+            st //= 2
+        if u == 0:
+            S[slot] = sh[0]
+
+
+@ti.kernel
+def tree_sum1(nl: ti.i32):                         # as tree_sum, passes 2+3 in one task
+    M = nl * N * N * N
+    nk = (M + TT - 1) // TT
+    for t in range(TT):
+        a = ti.cast(0.0, ti.f64)
+        for k in range(nk):
+            i = t + k * TT
+            if i < M:
+                v = x[i // (N * N * N), (i // (N * N)) % N, (i // N) % N, i % N]
+                a += ti.cast(v, ti.f64) * ti.cast(v, ti.f64)
+        part[t] = a
+    _tree_finish1(7, False)
+
+
+@ti.kernel
+def tree_max1(nl: ti.i32):
+    M = nl * N * N * N
+    nk = (M + TT - 1) // TT
+    for t in range(TT):
+        a = ti.cast(0.0, ti.f64)
+        for k in range(nk):
+            i = t + k * TT
+            if i < M:
+                v = x[i // (N * N * N), (i // (N * N)) % N, (i // N) % N, i % N]
+                a = ti.max(a, ti.cast(v, ti.f64) * ti.cast(v, ti.f64))
+        part[t] = a
+    _tree_finish1(8, True)
+
+
+@ti.kernel
+def tree_sum(nl: ti.i32):                          # atomic-free f64 sum (--rad-sums tree)
+    M = nl * N * N * N
+    nk = (M + TT - 1) // TT
+    for t in range(TT):                            # pass 1: thread t takes cells t, t+TT, ...
+        a = ti.cast(0.0, ti.f64)
+        for k in range(nk):
+            i = t + k * TT
+            if i < M:
+                v = x[i // (N * N * N), (i // (N * N)) % N, (i // N) % N, i % N]
+                a += ti.cast(v, ti.f64) * ti.cast(v, ti.f64)
+        part[t] = a
+    _tree_finish(4, False)
+
+
+@ti.kernel
+def tree_max(nl: ti.i32):                          # atomic-free f64 max
+    M = nl * N * N * N
+    nk = (M + TT - 1) // TT
+    for t in range(TT):
+        a = ti.cast(0.0, ti.f64)
+        for k in range(nk):
+            i = t + k * TT
+            if i < M:
+                v = x[i // (N * N * N), (i // (N * N)) % N, (i // N) % N, i % N]
+                a = ti.max(a, ti.cast(v, ti.f64) * ti.cast(v, ti.f64))
+        part[t] = a
+    _tree_finish(5, True)
+
+
+@ti.kernel
+def atomic_max64(nl: ti.i32):                      # as the solver's rel(): f64 atomic max
+    m = ti.cast(0.0, ti.f64)
+    for j, i0, i1, i2 in ti.ndrange(nl, N, N, N):
+        v = x[j, i0, i1, i2]
+        ti.atomic_max(m, ti.cast(v, ti.f64) * ti.cast(v, ti.f64))
+    S[6] = m
+
+
 ref = float((x.to_numpy().astype(np.float64) ** 2).sum())
+refmax = float((x.to_numpy().astype(np.float64) ** 2).max())
 
 
 def bench(f, get, reset, n=50):
@@ -104,10 +229,16 @@ rows = [("local f64 + store (solver)", local_store, lambda: S[1], True),
         ("atomic f64 array element", atomic_elem, lambda: S[1] / 50, False),
         ("two-stage rows (f32) + f64", two_stage, lambda: S[3], True),
         ("atomic f32 0-D", atomic_0d_f32, lambda: s0f[None] / 50, False),
-        ("local f32 + store", local_store_f32, lambda: S[2], True)]
+        ("local f32 + store", local_store_f32, lambda: S[2], True),
+        ("tree f64, no atomics (new)", tree_sum, lambda: S[4], True),
+        ("max: atomic f64 (solver rel)", atomic_max64, lambda: S[6], True),
+        ("max: tree f64 (new)", tree_max, lambda: S[5], True),
+        ("tree, 2 tasks (shared mem)", tree_sum1, lambda: S[7], True),
+        ("max: tree, 2 tasks", tree_max1, lambda: S[8], True)]
 for name, f, get, _ in rows:
     t, v = bench(f, get, z)                        # atomic patterns: 50 calls accumulated
-    err = abs(v - ref) / ref
+    r0 = refmax if name.startswith('max') else ref
+    err = abs(v - r0) / r0
     tol = 1e-6 if 'f32' not in name or 'two-stage' in name else 1e-3
     ok = err < tol
     print(f"{name:28s} {1e3 * t:8.3f} ms/call  {t / tc:6.1f}x copy  sum error {err:.1e} "

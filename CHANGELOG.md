@@ -4,6 +4,34 @@ What changed, why, and how it was checked.  Newest first.  Status: **default** (
 every run), **opt-in** (needs a flag), **test only**.  Details and numbers are in
 NEXT_STEPS.md under the same dates; the owner's requirements are in PRINCIPLES.md.
 
+## 6 Dec 2026 - `--rad-sums tree`: radiation-solver sums without float64 atomics (opt-in)
+
+* What: with --fast-radiation, `--rad-sums tree` replaces the float64 sums (and the maximum
+  of the convergence test) of the packed CG kernels resid_precond, dot_pAp, update and rel by
+  sums without atomic operations: pass 1, 65536 threads each with a private float64 total
+  over every 65536th cell; passes 2+3 in one thread block (256 threads, shared-memory
+  halving tree).  Same per-cell arithmetic, same equations, same convergence test.  Stored
+  in config.json, can be set on resume, off by default (`atomic`, the original).  The fused
+  and multigrid paths keep their own atomic sums.  Tools: t_radsums.py, t_ptxscan.py (new),
+  t_reduce.py (tree patterns), t_gpumode.py (OPTS name=value), bench_gpu.py (RADSUMS),
+  bench_vast.sh (tree cases).
+* Why: rented RTX 5090 no faster than the GTX 1050, RTX 3090 only 1.9x: float64 atomic adds
+  cost ~0.6 ms per sum on the 3090 and are emulated (~1.3 ms) on GPUs newer than Taichi
+  1.7.4 knows; the four CG sum kernels took ~370 of 606 ms per substep on the 3090
+  (NEXT_STEPS "Rented GPUs").  Also PRINCIPLES rule 8 (owner, 5 Dec).
+* Check (GTX 1050, fhc_100k ckpt 28838; NEXT_STEPS "--rad-sums tree"): t_radsums stage 1
+  (round-off) PASS, stage 2 (vs a converged reference) PASS (error 1.4e-6 vs 1.7e-6);
+  t_ptxscan: no float64 atomics in the CG kernels (PASS; 13 other kernels still use them);
+  t_gpumode C, 2 big steps: PASS (dEtot difference 3.4e-6 |Egrav|, same rho_c, T_c);
+  CLI `--resume ... --rad-sums tree`: stored in config.json, step 28904 identical to the
+  original log.  Speed on the 1050 unchanged (2.90 ms per CG iteration, 1.58 s per substep).
+  Found while testing: `+=` on a Taichi shared array is compiled as an atomic add (fixed);
+  a separate one-thread pass cost one more launch per sum (8% on the 1050, removed).
+  Not bit-reproducible as first expected: float32 atomic adds at the level interfaces
+  (matvec, make_diag) remain.
+* Not yet checked: the speed on the 3090 / newer GPUs (expected ~2x on the 3090).
+* Status: opt-in, experimental.
+
 ## 5 Dec 2026 - launch/wait reductions: `--lev-loops`, `--gpu-gravity`, `--few-reads`, `--fast-gpu` (opt-in)
 
 * What: three options aimed at a fast rented GPU, where launch and host-wait overhead
