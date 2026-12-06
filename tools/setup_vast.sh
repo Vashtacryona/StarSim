@@ -34,7 +34,9 @@ python -m pip install -q --upgrade pip
 python -m pip install -q -r requirements.txt
 
 echo "== Taichi on the GPU"
-python - <<'EOF'
+# Taichi reads a kernel's source from its file: the check must be a file, not stdin
+CHK=$(mktemp /tmp/starsim_chk_XXXX.py)
+cat > "$CHK" <<'EOF'
 import taichi as ti
 ti.init(arch=ti.cuda)
 f = ti.field(ti.f32, 1000)
@@ -48,6 +50,7 @@ def k() -> ti.f32:
 s = k()
 print("taichi cuda kernel:", "PASS" if abs(s - 499500) < 1 else f"FAIL ({s})")
 EOF
+python "$CHK"; rm -f "$CHK"
 echo "== CuPy FFT"
 python -c "import cupy as cp, numpy as np; a=np.random.rand(64,64,64).astype(np.float32); e=abs(cp.asnumpy(cp.fft.rfftn(cp.asarray(a)))-np.fft.rfftn(a)).max()/abs(np.fft.rfftn(a)).max(); print('cupy fft:', 'PASS' if e<1e-5 else 'FAIL', e)"
 
