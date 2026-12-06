@@ -4,6 +4,44 @@ What changed, why, and how it was checked.  Newest first.  Status: **default** (
 every run), **opt-in** (needs a flag), **test only**.  Details and numbers are in
 NEXT_STEPS.md under the same dates; the owner's requirements are in PRINCIPLES.md.
 
+## 5 Dec 2026 - launch/wait reductions: `--lev-loops`, `--gpu-gravity`, `--few-reads`, `--fast-gpu` (opt-in)
+
+* What: three options aimed at a fast rented GPU, where launch and host-wait overhead
+  matters more than on the 1050; stored in config.json, can be set on resume, off by default.
+  `--lev-loops on`: the per-level loops of deposit / assign / statistics, the half kicks and
+  particle_locals in one kernel each for all levels (the same ti.funcs, moved out of the
+  Mesh kernels; new kernels made when the levels change).  `--gpu-gravity on`: the nested
+  potential's FFTs and the parent interpolation in GPU memory with CuPy (zero-copy Taichi
+  ndarray views, no host round trip; same algorithm as the host path).  `--few-reads on`:
+  the packed CG's residual-drift restart test done on the device (one host read per check
+  instead of three).  `--fast-gpu`: turns on --rad-fused, --lev-loops, --gpu-gravity and
+  --few-reads unless given otherwise.  tools/t_gpumode.py (new), tools/t_launch.py (new,
+  calls / tasks / host reads per substep), tools/bench_gpu.py (env LEVLOOP, GPUGRAV,
+  FEWREADS, ALLFAST), tools/bench_vast.sh (ALLFAST cases).
+* Why: the overhead study (NEXT_STEPS "Where a substep's time goes", options 3-5); the
+  owner wanted everything built before renting GPU time.
+* Check (GTX 1050, fhc_100k ckpt 28838, NEXT_STEPS "Launch/wait options tested"):
+  t_gpumode A deposit PASS (labels identical; float64 error as the original's), 18.0 ->
+  17.2 ms; B gravity PASS (phi 8.5e-8, field 1.7e-6), full recompute 393 -> 90 ms; C two big
+  steps, original vs all four: PASS (dEtot -9.9e37 vs -8.5e37 and -1.70e38 for the original
+  run twice; difference 1.4e-5 |Egrav|, threshold 3e-4), rho_c and T_c identical to 4
+  digits.  Each option alone: one big step, normal.  Speed on the 1050: none (276-300 s
+  original, 303 s all four; within the scatter of the radiation iteration counts).
+  First attempt: the all-options child hung for 2 h 40 min; not reproduced in five later
+  runs (each option alone, fused+few-reads, all four); it coincided with the laptop being
+  unplugged and the session locked (15:49-16:06); cause not established.  t_gpumode part C
+  now has a time limit (TIMEOUT, FAIL on a hang), progress lines, OPTS, and refuses to run
+  in the same process as A/B.
+* CLI check (copy of fhc_100k ckpt 28838 in runs/_cli_check, `--resume ... --fast-gpu
+  --max-steps 29000`): start-up line lists the options, config.json stores rad_fused,
+  lev_loops, gpu_gravity, few_reads = true; at step 29024 rho_c 2.088e-8, T_c 1575.9 K,
+  n 111210 as in the original run's log, Etot -3.5408e41 vs -3.5406e41 (2e37, inside the
+  scatter above), 12.1 vs 12.2 yr/h.
+* Not yet checked: the speed gain on a fast GPU (bench_vast.sh ALLFAST cases).
+* Also: tools/plot_theory.py (new, test only): fhc_100k core values from the snapshots
+  against the reference equilibrium EOS (NEXT_STEPS "fhc_100k against theory").
+* Status: opt-in, experimental.
+
 ## 5 Dec 2026 - packed radiation solver: `--rad-fused`, `--rad-precond mg` (both opt-in)
 
 * What: two options for the packed radiation solver (--fast-radiation), stored in

@@ -1303,3 +1303,58 @@ bench_1050_40862_*.txt.
   GeForce (1/32 rate) - the fused kernel's direction formula runs in f32 (round-off).
 * For the rental: bench_vast.sh now also runs the first-core case with RADFUSED=1.  If
   launches dominate there (GPU busy well below 100%), --rad-fused on is the candidate.
+
+## Launch/wait options tested (5 Dec, GTX 1050, fhc_100k ckpt 28838, tools/t_gpumode.py)
+
+--lev-loops, --gpu-gravity, --few-reads (and --rad-fused; all four = --fast-gpu).
+
+| test | result |
+|---|---|
+| A deposit, all statistics levels | PASS; float64 error m 9.4e-5 (orig 9.4e-5), mv 2.2e-6 (1.9e-6); 18.0 -> 17.2 ms |
+| A deposit, finest 3 statistics levels | PASS; 15.0 -> 15.2 ms |
+| B gravity, all levels recomputed | PASS; phi 8.5e-8, field 1.7e-6; host 393 ms -> GPU 90 ms |
+
+Part C, big steps from the checkpoint (2 big steps = 184 substeps; dEtot from the end of the
+warm-up step; Egrav -5.18e42):
+
+| options | wall (2 big steps) | dEtot (erg) | rho_c | T_c |
+|---|---|---|---|---|
+| none (run 1, A/B process alongside) | 300 s | -1.70e38 | 2.1138e-8 | 1578.8 |
+| none (run 2) | 276 s | -8.46e37 | 2.1138e-8 | 1578.8 |
+| fused + few-reads | 303 s | -9.47e37 | 2.1138e-8 | 1578.8 |
+| all four | 303 s | -9.92e37 | 2.1138e-8 | 1578.8 |
+
+One big step, each option alone: few-reads 153 s, fused 150 s, lev-loops 134 s, gpu-gravity
+130 s; original 141 s (step 1 of run 2).  dEtot after one step -5.8e37 .. -1.04e38 (the
+original's two runs differ by 8.5e37 after two steps, so the energy scatter between
+identical runs is that large; the options lie inside it).  Verdict: correct; no speed gain
+on the 1050 (the options cut launches and host waits, which are a small part here; the
+radiation iteration count scatters 312..2792 between runs from the same state and sets
+the timing).  To be measured on the rented GPU (bench_vast.sh ALLFAST).
+
+The hang: the first all-options child (started 15:40) ran 2 h 40 min instead of ~8 min,
+GPU at 100%, and was stopped.  Windows log: session locked / screen off 15:49:08,
+power source change 15:49:10 and 16:05:00, unlocked 16:06:42; no display-driver reset
+logged.  Not reproduced in five runs since (two with all four options).  Cause not
+established; the power/standby transition is the only difference found.  If it happens on
+the rented GPU, the TIMEOUT in t_gpumode will report it.
+
+CLI check: `python -m starsim.run --resume runs/_cli_check --fast-gpu --max-steps 29000`
+(copy of ckpt 28838): flags stored in config.json; step 29024 identical to the original
+log in rho_c, T_c, n; Etot -3.5408e41 vs -3.5406e41; 12.1 vs 12.2 yr/h.
+
+## fhc_100k against theory (5 Dec, tools/plot_theory.py -> runs/fhc_100k/theory.png)
+
+Centre (64 densest particles) from the snapshots against the reference equilibrium EOS of
+microphysics.py (used only for the comparison, not by the particles):
+* H2 dissociation and ionisation follow equilibrium: second core f2 0.039 (eq. 0.044),
+  ionised fraction 4.5% (eq. 4.2%).
+* The second collapse follows the equilibrium adiabat from 2000 K; Gamma1 < 4/3 near
+  rho 3e-8, where the fast collapse starts.
+* The first core lies below the adiabat started at 1e-13 (237 vs 631 K at 1e-10): energy
+  radiated near 1e-13.
+* The barotropic fit (T_ref in the log) is 1.5-1.8x too cold in the first core (gamma 5/3
+  below ~150 K vs its 7/5) and far off at the second core (76,000 vs 7,700 K).
+* Open: isothermal-phase T_c 4-6 K (below the 10 K expected; not explained).  The
+  emergent-slope panel has a gap at 1e-7..1e-2 (snapshot spacing).
+

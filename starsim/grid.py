@@ -294,6 +294,13 @@ class Mesh:
     @ti.kernel
     def assign_levels(self):
         """called coarse -> fine, so the finest containing level wins"""
+        self._k_assign()
+
+    # The bodies of deposit / assign_levels / deposit_stats / cell_stats are ti.funcs so that
+    # Hierarchy (--lev-loops) can run all levels' loops in one kernel: the same GPU loops,
+    # one call instead of four per level.
+    @ti.func
+    def _k_assign(self):
         for p in range(self.gas.n[None]):
             if self.gas.m[p] > 0:
                 cc = self.cell_of(self.gas.x[p])
@@ -307,6 +314,10 @@ class Mesh:
     # ------------------------------------------------------------ deposits
     @ti.kernel
     def deposit(self):
+        self._k_deposit()
+
+    @ti.func
+    def _k_deposit(self):
         for I in ti.grouped(self.m):
             self.m[I] = 0; self.mv[I] = ti.Vector([0., 0., 0.]); self.mv2[I] = 0
             self.mimu[I] = 0; self.me[I] = 0; self.rhoc[I] = 0; self.cnt[I] = 0; self.mT[I] = 0
@@ -334,12 +345,18 @@ class Mesh:
 
     @ti.kernel
     def deposit_stats(self):
+        self._k_dstats(1)
+
+    @ti.func
+    def _k_dstats(self, on):
+        """on = 0: nothing (the condition sits inside the loops: a loop inside an if runs serially)"""
         for I in ti.grouped(self.sm):
-            self.sm[I] = 0; self.smv[I] = ti.Vector([0., 0., 0.]); self.smv2[I] = 0
-            self.smimu[I] = 0; self.sme[I] = 0
+            if on != 0:
+                self.sm[I] = 0; self.smv[I] = ti.Vector([0., 0., 0.]); self.smv2[I] = 0
+                self.smimu[I] = 0; self.sme[I] = 0
         for p in range(self.gas.n[None]):
             w = self.gas.m[p]
-            if w > 0 and self.gas.lev_stat[p] == self.level:
+            if on != 0 and w > 0 and self.gas.lev_stat[p] == self.level:
                 cc = self.cell_of(self.gas.x[p])
                 if self.inside(cc):
                     self.sm[cc] += w; self.smv[cc] += w * self.gas.v[p]
@@ -349,6 +366,10 @@ class Mesh:
 
     @ti.kernel
     def cell_stats(self):
+        self._k_cstats()
+
+    @ti.func
+    def _k_cstats(self):
         for I in ti.grouped(self.m):
             for which in ti.static(range(2)):
                 M = self.m[I] if ti.static(which == 0) else self.sm[I]
@@ -379,8 +400,12 @@ class Mesh:
         up to a cell diagonal apart, and a fixed lattice would make the
         collisional (numerical) viscosity stronger along the diagonals and
         imprint the grid on the collapse."""
+        self._k_locals(R, off, M, 1)
+
+    @ti.func
+    def _k_locals(self, R, off, M, on):
         for p in range(self.gas.n[None]):
-            if self.gas.lev_stat[p] == self.level:
+            if on != 0 and self.gas.lev_stat[p] == self.level:
                 cc = self.cell_of(self.gas.x[p])
                 if self.inside(cc) and self.gas.m[p] > 0:
                     self.gas.rho_p[p] = self.srho[cc]; self.gas.T_p[p] = self.sT[cc]
@@ -1735,6 +1760,10 @@ class Mesh:
     def kick_rung(self, tau: ti.i32, unit: ti.f32):
         """half kick, 0.5 unit 2^rung [yr], for this level's particles whose step
         starts or ends at integer time tau (2^rung divides tau)"""
+        self._k_kick(tau, unit)
+
+    @ti.func
+    def _k_kick(self, tau, unit):
         for p in range(self.gas.n[None]):
             if self.gas.lev_leaf[p] == self.level and self.gas.m[p] > 0:
                 r = self.gas.rung[p]

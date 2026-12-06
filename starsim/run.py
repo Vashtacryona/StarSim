@@ -277,8 +277,7 @@ class Simulation:
             rmin = min(int(g.min_rung()), int(rl.min()))
             h = (1 << rmin) - tau % (1 << rmin)
             H.grav_gather()                             # --grav-levels sum: summed acceleration
-            for l in H.levels:                          # opening half kicks
-                l.kick_rung(tau, unit)
+            H.kick_rungs(tau, unit)                     # opening half kicks
             lost += H.root.drift(h * unit)
             tau += h; nsub += 1
             self.t = t0 + tau * unit
@@ -296,8 +295,7 @@ class Simulation:
                 H.kp_forces(set(sync))
                 pr.lap("kinetic pressure")
             H.grav_gather()
-            for l in H.levels:                          # closing half kicks
-                l.kick_rung(tau, unit)
+            H.kick_rungs(tau, unit)                     # closing half kicks
             dts_due = [(1 << int(rl[k])) * unit * yr if k in sync else 0.0 for k in range(nl)]
             if tau < T and sync:
                 # synchronised levels re-evaluate their step (coarse to fine): no finer
@@ -528,6 +526,8 @@ def default_config(a):
                 fast_radiation=a.fast_radiation != "off",
                 rad_fused=a.rad_fused == "on",
                 rad_precond=a.rad_precond or "jacobi",
+                lev_loops=a.lev_loops == "on", gpu_gravity=a.gpu_gravity == "on",
+                few_reads=a.few_reads == "on",
                 grav_split=a.grav_split or "cell", exact_rounding=a.exact_rounding == "on",
                 grav_levels=a.grav_levels or "nested",
                 grav_stencil=a.grav_stencil or (4 if (a.grav_levels or "nested") == "nested" else 2))
@@ -633,6 +633,23 @@ def main(argv=None):
                          "radiation solve.  jacobi (default): diagonal.  mg: a multigrid V-cycle on each "
                          "level - fewer iterations, more work per iteration.  Same equations and the same "
                          "convergence test (--rad-rtol).  Kept by the run once set")
+    ap.add_argument("--lev-loops", choices=["on", "off"], default=None,
+                    help="(opt-in, experimental, 5 Dec) the per-level GPU loops of the deposit (mass, level "
+                         "labels, statistics), the kicks and the collision locals in one kernel call for "
+                         "all levels instead of one or four calls per level; the same loops, same results up to "
+                         "round-off.  Fewer kernel calls (for fast GPUs).  Kept by the run once set")
+    ap.add_argument("--gpu-gravity", choices=["on", "off"], default=None,
+                    help="(opt-in, experimental, 5 Dec) gravity FFTs and the parent-to-child "
+                         "interpolation in GPU memory (CuPy) instead of copies through the host and "
+                         "scipy on the CPU; same potential up to round-off.  Default nested gravity only "
+                         "(--grav-split cell, --grav-levels nested).  Kept by the run once set")
+    ap.add_argument("--few-reads", choices=["on", "off"], default=None,
+                    help="(opt-in, experimental, 5 Dec) packed radiation solver: the restart test "
+                         "at each convergence check on the GPU, one number read by the host per "
+                         "check instead of three; same algorithm.  Kept by the run once set")
+    ap.add_argument("--fast-gpu", action="store_true",
+                    help="(opt-in, experimental) shorthand for --rad-fused on --lev-loops on --gpu-gravity on "
+                         "--few-reads on (each can still be switched off on its own; kept by the run)")
     ap.add_argument("--robust-dt", action="store_true",
                     help="Courant time step from the gas (largest cell bulk speed + sound speed) instead "
                          "of the fastest single particle; can be switched on when resuming")
@@ -691,6 +708,10 @@ def main(argv=None):
     ap.add_argument("--rad-fp64", action="store_true",
                     help="64-bit radiation solver (more accurate far from the core; much slower on GeForce cards)")
     a = ap.parse_args(argv)
+    if a.fast_gpu:
+        for _k in ("rad_fused", "lev_loops", "gpu_gravity", "few_reads"):
+            if getattr(a, _k) is None:
+                setattr(a, _k, "on")
     if a.list_presets:
         for k, f in P.PRESETS.items():
             print(f"{k:22s} {f.__doc__.strip().splitlines()[0] if f.__doc__ else ''}")
@@ -729,6 +750,8 @@ def main(argv=None):
         if a.fast_radiation is not None: cfg["fast_radiation"] = a.fast_radiation == "on"
         if a.rad_fused is not None: cfg["rad_fused"] = a.rad_fused == "on"
         if a.rad_precond is not None: cfg["rad_precond"] = a.rad_precond
+        for _k in ("lev_loops", "gpu_gravity", "few_reads"):
+            if getattr(a, _k) is not None: cfg[_k] = getattr(a, _k) == "on"
         if a.cfl is not None: cfg["cfl"] = a.cfl
         if a.ff_frac is not None: cfg["ff_frac"] = a.ff_frac
         if a.split: cfg["split_factor"] = a.split_factor
@@ -774,6 +797,17 @@ def main(argv=None):
     sim.H.fast_radiation = bool(cfg.get("fast_radiation", False))   # runs before 4 Dec: off unless given
     sim.H.rad_fused = bool(cfg.get("rad_fused", False))
     sim.H.rad_precond = cfg.get("rad_precond", "jacobi") or "jacobi"
+    for _k in ("lev_loops", "gpu_gravity", "few_reads"):
+        setattr(sim.H, _k, bool(cfg.get(_k, False)))
+    _on = [k.replace("_", "-") for k in ("lev_loops", "gpu_gravity", "few_reads") if getattr(sim.H, k)]
+    if _on:
+        print("launch/wait reductions (experimental): " + ", ".join("--" + k for k in _on))
+    if sim.H.gpu_gravity:
+        from .grid import _cp as _cpm
+        if _cpm is None:
+            print("  --gpu-gravity: CuPy not available, gravity stays on the host path")
+        elif (cfg.get("grav_split", "cell") or "cell") == "particle" or (cfg.get("grav_levels", "nested") or "nested") != "nested":
+            print("  --gpu-gravity applies to --grav-split cell with --grav-levels nested only; not used")
     gs = cfg.get("grav_split", "cell") or "cell"
     sim.H.grav_split = gs == "particle"
     if a.resume and gs != gs_old:

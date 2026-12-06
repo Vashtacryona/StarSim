@@ -27,9 +27,12 @@ run_case () {   # name run_folder checkpoint
 
 run_case first_core_100k   runs/fhc_100k_keep runs/fhc_100k_keep/ckpt_00028838.npz
 RADFUSED=1 run_case first_core_100k_fused runs/fhc_100k_keep runs/fhc_100k_keep/ckpt_00028838.npz
+ALLFAST=1 run_case first_core_100k_allfast runs/fhc_100k_keep runs/fhc_100k_keep/ckpt_00028838.npz
 run_case second_core_100k  runs/fhc_100k_keep runs/fhc_100k_keep/ckpt_00040862.npz
+ALLFAST=1 run_case second_core_100k_allfast runs/fhc_100k_keep runs/fhc_100k_keep/ckpt_00040862.npz
 CK500=$(ls runs/fhc_500k/checkpoints/*.npz 2>/dev/null | tail -1)
 [ -n "$CK500" ] && run_case first_core_500k runs/fhc_500k "$CK500"
+[ -n "$CK500" ] && ALLFAST=1 run_case first_core_500k_allfast runs/fhc_500k "$CK500"
 
 echo
 echo "All output in $OUT.  Paste the SUMMARY lines (and any FAIL) into the chat."

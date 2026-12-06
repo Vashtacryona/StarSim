@@ -4,6 +4,7 @@
 #       CKPT_FILE  checkpoint (default: newest .npz in CKPT_RUN or CKPT_RUN/checkpoints)
 #       STARSIM_ARCH (default cuda), KPROF=1 Taichi kernel profiler (GPU-busy fraction)
 #       RADFUSED=1, RADPREC=mg (packed radiation options, default: as config.json), MG=s,c,omega
+#       LEVLOOP=1, GPUGRAV=1, FEWREADS=1 (launch/wait reductions); ALLFAST=1 sets all four
 # 1. environment: GPU, driver, Taichi, CuPy FFT against numpy (must agree)
 # 2. fixed costs: launching an empty kernel, waiting for a number from the GPU
 # 3. from the checkpoint, set up like starsim/run.py (kinetic pressure, SPH list, packed
@@ -90,6 +91,11 @@ _grid.Mesh.rtol = float(cfg.get('rad_rtol', 1e-3) or 1e-3)
 H.fast_radiation = bool(cfg.get('fast_radiation', False))
 H.rad_fused = _o.environ.get('RADFUSED', '1' if cfg.get('rad_fused') else '0') == '1'
 H.rad_precond = _o.environ.get('RADPREC', cfg.get('rad_precond', 'jacobi') or 'jacobi')
+_all = _o.environ.get('ALLFAST') == '1'
+if _all:
+    H.rad_fused = True
+for _k, _e in (('lev_loops', 'LEVLOOP'), ('gpu_gravity', 'GPUGRAV'), ('few_reads', 'FEWREADS')):
+    setattr(H, _k, _all or _o.environ.get(_e, '1' if cfg.get(_k) else '0') == '1')
 if 'MG' in _o.environ:
     _m = _o.environ['MG'].split(','); H.rad_mg = (int(_m[0]), int(_m[1]), float(_m[2]))
 kr = float(cfg.get('kp_rho', 0) or 0)
@@ -103,7 +109,8 @@ if kr > 0:                                           # as run.py main()
     H.sph_relax = int(cfg.get('sph_relax', 3))
     sim._locals_ok = False
 print(f"levels {len(H.levels)}, particles {g.n[None]}, finest cell {H.finest.dx:.3g} AU, "
-      f"fast radiation {H.fast_radiation} (fused {H.rad_fused}, precond {H.rad_precond}), SPH list {getattr(H, 'sph_nlist', False)}, "
+      f"fast radiation {H.fast_radiation} (fused {H.rad_fused}, precond {H.rad_precond}, few reads {H.few_reads}), "
+      f"lev-loops {H.lev_loops}, gpu-gravity {H.gpu_gravity}, SPH list {getattr(H, 'sph_nlist', False)}, "
       f"stencil {g.grav_stencil}", flush=True)
 
 _report = sim.prof.report                    # advance() prints and resets it every 50 substeps:

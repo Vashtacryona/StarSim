@@ -322,6 +322,25 @@ class PackedSolver:
         self.S[0] = self.fRn[None]
 
     @ti.kernel
+    def save_rz(self):
+        """--few-reads: keep the recursive r.z of the block on the device (S[4])"""
+        self.S[4] = self.S[0]
+
+    @ti.kernel
+    def drift_restart(self, nl: ti.i32):
+        """--few-reads: the restart test of solve() on the device: if the true r.z (S[0],
+        after the residual replacement) is not finite or differs from the recursive one
+        (S[4]) by more than 1e-3, restart the directions (p = z, as resid_precond(restart=1))"""
+        rz = self.S[0]; rec = self.S[4]
+        f = 0.0
+        if not (ti.abs(rz) <= 1e300) or ti.abs(rz - rec) > 1e-3 * ti.abs(rz):
+            f = 1.0
+        self.S[5] = f
+        for j, i0, i1, i2 in ti.ndrange(nl, self.N, self.N, self.N):
+            if self.S[5] > 0:
+                self.p[j, i0, i1, i2] = self.z[j, i0, i1, i2]
+
+    @ti.kernel
     def seed_f(self):
         self.fR[None] = self.S[0]
 
@@ -565,6 +584,7 @@ class PackedSolver:
         Ef = levs[0].Efloor()
         lops = [ti.Vector(l.lo_np.astype(np.float32).tolist()) for l in levs]
         mg = self.precond == "mg"
+        few = bool(getattr(H, "few_reads", False))
         total = 0
         for npass in range(newton + 1):
             for j, l in enumerate(levs):
@@ -618,13 +638,19 @@ class PackedSolver:
                             self._mg_apply(nl, 2)
                         self.newdir(nl)
                         it += 1
-                rz_rec = float(self.S[0])
                 # residual replacement; restart the directions if the recursive residual drifted
-                self.matvec(self.x, self.Ap, nl)
-                self._resid(nl, 0)
-                rz_t = float(self.S[0])
-                if not np.isfinite(rz_t) or abs(rz_t - rz_rec) > 1e-3 * abs(rz_t):
-                    self._resid(nl, 1)
+                if few:                                   # same test on the device: no host reads
+                    self.save_rz()
+                    self.matvec(self.x, self.Ap, nl)
+                    self._resid(nl, 0)
+                    self.drift_restart(nl)
+                else:
+                    rz_rec = float(self.S[0])
+                    self.matvec(self.x, self.Ap, nl)
+                    self._resid(nl, 0)
+                    rz_t = float(self.S[0])
+                    if not np.isfinite(rz_t) or abs(rz_t - rz_rec) > 1e-3 * abs(rz_t):
+                        self._resid(nl, 1)
                 self.rel(nl, Ef)
                 r = float(self.S[3])
             total += it

@@ -56,6 +56,61 @@ def _interp_child(phi_p, o, N):
     return out.astype(np.float32)
 
 
+@ti.data_oriented
+class _LevelKernels:
+    """--lev-loops (opt-in, 5 Dec): Hierarchy.deposit as one kernel holding every level's
+    loops of Mesh.deposit, assign_levels, deposit_stats and cell_stats (the same ti.funcs, in
+    the same order): one call instead of four per level, the same GPU work.  Compiled for one
+    set of levels; Hierarchy makes a new one when the levels change."""
+    def __init__(self, levels):
+        self.levels, self.nl = list(levels), len(levels)
+
+    @ti.kernel
+    def deposit_all(self, smask: ti.i32):
+        for k in ti.static(range(self.nl)):
+            self.levels[k]._k_deposit()
+        for k in ti.static(range(self.nl)):              # coarse -> fine: the finest level wins
+            self.levels[k]._k_assign()
+        for k in ti.static(range(self.nl)):
+            self.levels[k]._k_dstats((smask >> k) & 1)
+        for k in ti.static(range(self.nl)):
+            self.levels[k]._k_cstats()
+
+    @ti.kernel
+    def kick_all(self, tau: ti.i32, unit: ti.f32):
+        for k in ti.static(range(self.nl)):
+            self.levels[k]._k_kick(tau, unit)
+
+    @ti.kernel
+    def locals_all(self, R: ti.types.matrix(3, 3, ti.f32), off: ti.types.vector(3, ti.f32), M: ti.i32,
+                   lmask: ti.i32):
+        for k in ti.static(range(self.nl)):
+            self.levels[k]._k_locals(R, off, M, (lmask >> k) & 1)
+
+
+@ti.kernel
+def _f2nd(f: ti.template(), a: ti.types.ndarray(dtype=ti.f32, ndim=3)):
+    for I in ti.grouped(f):
+        a[I] = f[I]
+
+
+@ti.kernel
+def _nd2f(a: ti.types.ndarray(dtype=ti.f32, ndim=3), f: ti.template()):
+    for I in ti.grouped(f):
+        f[I] = a[I]
+
+
+class _DevGrid:
+    """--gpu-gravity: an N^3 f32 buffer that Taichi kernels and CuPy both use (no copy
+    through the host; same CUDA context and default stream, so launches stay in order)"""
+    def __init__(self, N):
+        from taichi.lang import impl
+        self.nd = ti.ndarray(ti.f32, (N, N, N))
+        ptr = impl.get_runtime().prog.get_ndarray_data_ptr_as_int(self.nd.arr)
+        mem = _cp.cuda.UnownedMemory(ptr, N ** 3 * 4, self.nd)
+        self.cp = _cp.ndarray((N, N, N), _cp.float32, _cp.cuda.MemoryPointer(mem, 0))
+
+
 @ti.kernel
 def _s_roll(S: ti.template()):
     S[0] = S[2]; S[1] = 0.0; S[2] = 0.0
@@ -87,6 +142,12 @@ class Hierarchy:
         self.rad_fused = False
         self.rad_precond = "jacobi"
         self.rad_mg = (1, 8, 0.8)
+        # launch/wait reductions (opt-in, 5 Dec): --lev-loops one deposit kernel for all levels;
+        # --gpu-gravity FFTs and interpolation on the GPU without host copies (needs CuPy);
+        # --few-reads one host read per CG check in the packed radiation solver
+        self.lev_loops = False
+        self.gpu_gravity = False
+        self.few_reads = False
         self.robust_dt = False
         # kinetic-pressure mode for dense gas (off unless set by the run)
         self.kp_on = False
@@ -197,9 +258,34 @@ class Hierarchy:
         return False, cells
 
     # --------------------------------------------------------------- passes
+    def _lk(self):
+        """--lev-loops kernels for the current levels (new ones when the levels change)"""
+        key = tuple(id(l) for l in self.levels)
+        lk = getattr(self, "_levk", None)
+        if lk is None or lk[0] != key:
+            lk = self._levk = (key, _LevelKernels(self.levels))
+        return lk[1]
+
+    def kick_rungs(self, tau, unit):
+        """half kicks of every level (Mesh.kick_rung), one kernel with --lev-loops"""
+        if self.lev_loops:
+            self._lk().kick_all(tau, unit)
+        else:
+            for l in self.levels:
+                l.kick_rung(tau, unit)
+
     def deposit(self, stats=True, stat_levels=None):
         """mesh mass, particle level labels and (for stat_levels, default all)
         the statistics sums"""
+        if self.lev_loops:
+            lk = self._lk()
+            mask = 0
+            if stats:
+                for k in range(len(self.levels)):
+                    if stat_levels is None or k in stat_levels or self.safe_mode:
+                        mask |= 1 << k
+            lk.deposit_all(mask)
+            return
         for l in self.levels:
             l.deposit()
         for l in self.levels:
@@ -265,7 +351,15 @@ class Hierarchy:
                 outer = shell if k == 0 else self._ext[k] + shell
                 self._outer[k] = (outer, child)
                 phi = outer + fft_conv_x(l.rho_set(k + 1), l.green(), N) if child else outer
+            elif self.gpu_gravity and _cp is not None:
+                self._gravity_level_gpu(k, l, parent_updated)
+                parent_updated = True
+                continue
             else:
+                if _cp is not None and k - 1 in self._phi_np and isinstance(self._phi_np[k - 1], _cp.ndarray):
+                    self._phi_np[k - 1] = _cp.asnumpy(self._phi_np[k - 1])     # flag switched off
+                if _cp is not None and isinstance(self._ext.get(k), _cp.ndarray):
+                    self._ext[k] = _cp.asnumpy(self._ext[k])
                 rho = l.rhoc.to_numpy()
                 phi_in = fft_conv(rho, l.green(), N)
                 if k == 0:
@@ -282,6 +376,46 @@ class Hierarchy:
             if l.acc is not None:
                 l.grad()
             parent_updated = True
+
+    def _dev(self, name, k):
+        d = self.__dict__.setdefault("_devgrids", {})
+        if (name, k) not in d:
+            d[(name, k)] = _DevGrid(self.N)
+        return d[(name, k)]
+
+    def _gravity_level_gpu(self, k, l, parent_updated):
+        """--gpu-gravity: the default nested potential of level k (as the host path in
+        gravity(): same FFT convolution, same trilinear interpolation of the parent's
+        outside potential, mode "nearest"), computed in GPU memory with CuPy"""
+        from cupyx.scipy.ndimage import map_coordinates as _cmapc
+        N = self.N
+        rb = self._dev("rho", k)
+        _f2nd(l.rhoc, rb.nd)
+        pad = _cp.zeros((2 * N,) * 3, _cp.float32); pad[:N, :N, :N] = rb.cp
+        phi_in = _cp.fft.irfftn(_cp.fft.rfftn(pad) * l.green(), s=pad.shape)[:N, :N, :N]
+        if k == 0:
+            phi = phi_in
+        else:
+            if parent_updated or k not in self._ext or not isinstance(self._ext[k], _cp.ndarray):
+                p = self.levels[k - 1]; o = self.offsets[k]; n = N // 2
+                rp = self._dev("rho", k - 1)
+                _f2nd(p.rhoc, rp.nd)
+                mask = _cp.zeros((2 * N,) * 3, _cp.float32)
+                mask[o[0]:o[0] + n, o[1]:o[1] + n, o[2]:o[2] + n] = rp.cp[o[0]:o[0] + n, o[1]:o[1] + n, o[2]:o[2] + n]
+                ppar = self._phi_np[k - 1]
+                if not isinstance(ppar, _cp.ndarray):
+                    ppar = _cp.asarray(ppar, dtype=_cp.float32)
+                outside = ppar - _cp.fft.irfftn(_cp.fft.rfftn(mask) * p.green(), s=mask.shape)[:N, :N, :N]
+                j = (_cp.arange(N, dtype=_cp.float64) + 0.5) / 2.0 - 0.5
+                gr = _cp.meshgrid(o[0] + j, o[1] + j, o[2] + j, indexing="ij")
+                self._ext[k] = _cmapc(outside, _cp.stack(gr), order=1, mode="nearest").astype(_cp.float32)
+            phi = self._ext[k] + phi_in
+        self._phi_np[k] = phi
+        pb = self._dev("phi", k)
+        pb.cp[...] = phi
+        _nd2f(pb.nd, l.phi)
+        if l.acc is not None:
+            l.grad()
 
     def grav_gather(self):
         """--grav-levels sum: per-particle acceleration (gas.ag) at the current positions, from
@@ -353,9 +487,16 @@ class Hierarchy:
         # temperature and collision cells; the others keep theirs and sit out
         if not self.safe_mode:
             self.gas.drop_idle_cells()
-        for k, l in enumerate(self.levels):
-            if dts_lev[k] > 0 or self.safe_mode:
-                l.particle_locals(R, off, self.M)
+        if self.lev_loops:
+            lm = 0
+            for k in range(len(self.levels)):
+                if dts_lev[k] > 0 or self.safe_mode:
+                    lm |= 1 << k
+            self._lk().locals_all(R, off, self.M, lm)
+        else:
+            for k, l in enumerate(self.levels):
+                if dts_lev[k] > 0 or self.safe_mode:
+                    l.particle_locals(R, off, self.M)
         if self.kp_on:
             self.kp_setup()
             self.gas.kp_switch()
