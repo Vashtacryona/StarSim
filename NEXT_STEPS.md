@@ -1546,3 +1546,18 @@ All three: rho_c 2.094342e-08, T_c 1575.87-1575.89 K, 186 substeps.  Etot differ
 * What limits the 225 ms is not yet profiled (bench_gpu.py KPROF=1 RADSUMS=tree on the next
   rental; the 13 kernels with f64 atomics are the first suspects).
 
+### 5090 profile with --rad-sums tree (bench_gpu.py KPROF=1 RADSUMS=tree, ckpt 28838)
+Timed big step: 120 substeps, 290 ms per substep with the profiler on (225 without), 49.3
+yr/h, GPU busy 73% (212 ms per substep), 5021 GPU task launches per substep (11.5 us each,
+~20% of the wall time).  Stage profile (ms per substep): radiation 107, timestep 56,
+kick+drift 55, kinetic pressure 41, collisions 11.5, gravity 11.
+GPU time by task (ms per substep):
+* kick_rung kernel_1, every level: 7.8 ms each (2 launches of ~3.9 ms), ~100 ms in all -
+  about half of the GPU time.  It loops over all ~112k particles once per level and adds the
+  kinetic-pressure energy ledger (kp_R, kp_Rp[0..3]) with float64 atomic adds into a few
+  global entries (grid.py _k_kick).  Same pattern as the radiation sums: next to convert
+  (rule 8), expected to save most of that 100 ms.
+* _nl_build kernel_3 (SPH neighbour list): 29.5 ms, one launch per substep - not yet looked at.
+* radiation CG update_t 8.9 ms (297 launches) - already atomic-free.
+Estimate if kick_rung's sums go: ~225 -> ~130-150 ms per substep (not measured).
+
