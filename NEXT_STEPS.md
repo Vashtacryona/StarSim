@@ -1470,3 +1470,45 @@ Warp port discussed with the owner (not started): weeks of porting plus re-valid
 decide before the magnetic-field work (NEXT_STEPS plan), port then only if Quadrants fails
 on the rental, stalls, or the 1050 is replaced.
 
+## Vulkan: could starsim run on AMD and NVIDIA GPUs? (6 Dec, Taichi 1.7.4 arch=vulkan)
+
+Hardware: GTX 1050 (Vulkan 1.4.312; shaderFloat64, float32/64 atomic add in buffers and
+shared memory) and the laptop's AMD Radeon integrated GPU (driver Vulkan 1.2.164; float64
+and int64 atomics, no float atomics at all; 256 MB device-local heap, 2 GB maximum single
+allocation).
+* AMD's switchable-graphics Vulkan layer (VK_LAYER_AMD_switchable_graphics, API 1.2) makes
+  vkEnumeratePhysicalDevices return no devices, and Taichi then silently runs on the CPU
+  ("Arch=vulkan is not supported, falling back to CPU").  Fix: env
+  DISABLE_LAYER_AMD_SWITCHABLE_GRAPHICS_1=1.  Device choice: TI_VISIBLE_DEVICE (0 = 1050,
+  1 = AMD here).
+* tools/t_vkops.py, one kernel type per process:
+  | case | GTX 1050 | AMD Radeon iGPU |
+  |---|---|---|
+  | f32 copy, f64 arithmetic | OK | OK |
+  | f64 / f32 / i32 atomic add | OK | OK (float atomics emulated) |
+  | f64 atomic max | vkCreateComputePipelines failed | **wrong result** (0 instead of 1.5) |
+  | f64 log (also exp, pow) | does not compile: "Instruction Log(28) does not 64bits operation" | same |
+* t_quadrants.py on the AMD GPU: 13 PASS, 2 FAIL (atomic max/min, f64 maths); tree sum
+  (shared memory, bit-reproducible), FieldsBuilder, ndarray, random statistics, profiler work.
+  Speed: copy 0.58 ms per 2M cells, f64 atomic sum 169 ms, f32 atomic sum 194 ms (emulated
+  with compare-and-swap loops on this old driver).
+* t_qdstep.py (starsim, one big step): GTX 1050 stops at the first kernel with an f64 atomic
+  max; AMD GPU: "Failed to allocate root buffer" (Taichi's Vulkan backend puts all fields in
+  one buffer; ~2 GB needed, 256 MB device memory).  Further blockers are hidden behind these.
+
+Blockers for a Vulkan (AMD) path, in order of the work they need:
+1. f64 atomic max/min (16 places, grid.py, sph.py, dsmc.py, radpack.py): replace by tree
+   maxima (as --rad-sums tree) or integer atomic max on the bit pattern (valid for
+   non-negative floats).  Both also fit rule 8.
+2. f64 log/exp/pow (~33 calls in dsmc.py, grid.py, sph.py; not yet sorted into f32 and f64):
+   compute in f32 where accuracy allows, else own f64 functions.
+3. Gravity FFTs use CuPy/cuFFT (NVIDIA only): CuPy's ROCm build (Linux) or VkFFT, else the
+   slow CPU path.
+4. Unknown further problems behind 1-3; float atomics are slow on drivers without the
+   atomic-float extension.
+5. Testing: the AMD GPU gave a silently wrong atomic max, so a Vulkan path needs result
+   checks, not just "it compiles".
+Recommendation: not now.  Items 1 (and rule 8 generally) are worth doing anyway; a Vulkan
+smoke test (t_vkops.py, t_quadrants.py) can be rerun after them.  A real AMD test needs a
+discrete AMD card (the integrated GPU has too little memory).
+

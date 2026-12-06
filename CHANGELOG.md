@@ -4,6 +4,22 @@ What changed, why, and how it was checked.  Newest first.  Status: **default** (
 every run), **opt-in** (needs a flag), **test only**.  Details and numbers are in
 NEXT_STEPS.md under the same dates; the owner's requirements are in PRINCIPLES.md.
 
+## 6 Dec 2026 - Vulkan (AMD + NVIDIA) tried with Taichi (test only)
+
+* What: tools/t_vkops.py (one kernel type per process on a chosen Vulkan device); the feature
+  probe t_quadrants.py and t_qdstep.py run with STARSIM_ARCH=vulkan.  Nothing in starsim/
+  changed.
+* Why: owner asked whether starsim could run on AMD as well as NVIDIA GPUs.
+* Check (GTX 1050 and the laptop's AMD Radeon integrated GPU; NEXT_STEPS "Vulkan"): AMD's
+  switchable-graphics layer hides every Vulkan device (Taichi falls back to the CPU without
+  an error) unless DISABLE_LAYER_AMD_SWITCHABLE_GRAPHICS_1=1.  Then: f32/f64 copies, f64/f32/i32
+  atomic adds, shared-memory tree sums, FieldsBuilder, ndarrays, random numbers work on
+  both; f64 log/exp/pow do not compile on either (Vulkan's built-in maths is 32-bit);
+  f64 atomic max fails pipeline creation on the 1050 and silently gives a wrong answer on
+  the AMD GPU.  starsim itself stops at the first such kernel on the 1050; on the AMD GPU it
+  cannot allocate its fields (256 MB of video memory).
+* Status: test only.  Not usable for runs; blockers listed in NEXT_STEPS.
+
 ## 6 Dec 2026 - Quadrants (Taichi fork, LLVM 22) tried as a route to newer GPUs (test only)
 
 * What: tools/t_quadrants.py (feature probe: one small kernel per Taichi feature starsim uses,

@@ -135,6 +135,12 @@ Run from the project root; all take `STARSIM_ARCH=cuda` to use the GPU (default 
   under Quadrants unchanged; GTX 1050 runtime work-around), t_qdstep.py (big steps from a
   checkpoint, default CPU).  Quadrants cannot run on the 1050 GPU (atomic adds do not compile
   for sm_61); CPU agrees with Taichi to round-off.  NEXT_STEPS "Quadrants".
+* Vulkan (6 Dec, test only): t_vkops.py CASE (one kernel type per process); t_quadrants.py
+  and t_qdstep.py take STARSIM_ARCH=vulkan.  On this laptop set
+  DISABLE_LAYER_AMD_SWITCHABLE_GRAPHICS_1=1 (else Taichi silently falls back to the CPU);
+  TI_VISIBLE_DEVICE 0 = GTX 1050, 1 = AMD integrated GPU - **never test on the AMD GPU
+  (owner, 6 Dec: it freezes the laptop)**.  starsim does not run on Vulkan
+  yet (f64 atomic max, f64 log/exp/pow, cuFFT); NEXT_STEPS "Vulkan".
 * Older: t_cond.py (heat conduction of a hot ball), t_kp3d.py, t_kpgrad.py, t_kpdiag.py,
   t_track.py, t_eleak.py, t_eops.py, proto_kp.py (1-D prototype).  Some point at run
   folders from the original sandbox (runs/be3, runs/kpgpu).
