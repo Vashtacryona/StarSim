@@ -1616,3 +1616,28 @@ queued GPU work is booked to whichever stage waits first: the slow kicks had als
 Next candidates (from the earlier profile): SPH neighbour-list build (_nl_build, ~30 ms per
 substep), ~5000 launches per substep (~11 us each), the 12 remaining f64-atomic kernels.
 
+
+## be_500k_5090: first core to second core at 500k (6-7 Dec, RTX 5090, owner's log)
+Resumed from ckpt 19148 (rho_c 6.6e-9, 15 levels) with --kick-sums tree added (--rad-sums tree
+already on, all 4 Dec defaults); ran 143 wall min to step 50419, where the 20-level guard stopped
+it ("Jeans length 0.00345 AU < 4 cells ... raise --max-levels"; checkpoint written).
+* Speed: ~250 substeps per wall minute at 15 levels (~240 ms per substep), ~180 per minute at 20
+  levels (~330 ms).  (fhc_100k on the 1050: 31-35 per minute at 14 levels, 19 at 20.)  Simulated
+  speed fell 70 -> 20 yr/h through the first core (time step shrinks with the core) and to
+  ~0.06 yr/h in the second core.  No pre-resume number for this run is in this folder, so the
+  --kick-sums tree gain at 500k is not separately measured here.
+* First core: 1.14e-2 -> 1.246e-2 M_sun, R90 1.4 -> 0.55 AU; T_c 1024 K at 6.6e-9 -> ~2000 K at
+  6e-8 g/cm^3; gas and dust temperatures equal to <1 K.
+* Second collapse: from T_c ~2100-2300 K, rho_c ~1e-7 (H2 dissociation); 1e-7 -> 1e-2 g/cm^3 in
+  ~1.3 yr (fhc_100k: ~1.2 yr).  Second core: rho_c ~1e-2, T_c 2.2-2.4e4 K - the same as fhc_100k.
+* Energy: Etot -3.5155e41 -> -3.5716e41 over 27,200 substeps up to rho_c 2e-7 (-2.1e35 erg per
+  substep, below the usual -4e35..-1e36: no sign of trouble from --kick-sums tree).  Kinetic-pressure
+  correction 1e-5..1e-6, falling to 1e-9 in the second core.  After the 20-level cap (step 47710,
+  rho_c 5.6e-4) Etot swings: up +1.3e41 (to -2.33e41, step 48576), then down -4.2e41 (to -6.55e41,
+  step 50419).  fhc_100k showed only the rise (+3.7e41).  Cause presumably the under-resolved
+  second core as there (gravity 11% too weak at its centre), not shown here; the falling part is
+  new and unexplained.  Energy after the cap is not trustworthy.
+* Next: the guard is right to stop.  More levels (--max-levels can be raised on resume) would
+  need more particles in the core too (see "Second collapse in fhc_100k"), and at ~0.06 yr/h the
+  sink proposal is the way to follow accretion.  Only the newest three checkpoints are kept, all
+  in the second core now.
