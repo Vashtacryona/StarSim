@@ -75,6 +75,10 @@ if __name__ == "__main__":
         sys.argv = [args[1]] + args[2:]
         runpy.run_module(args[1], run_name="__main__", alter_sys=True)
     else:
-        sys.argv = args
-        sys.path.insert(0, os.path.dirname(os.path.abspath(args[0])))
-        runpy.run_path(args[0], run_name="__main__")
+        # absolute path: Quadrants re-reads kernel source from the file, and a script may chdir
+        # (t_quadrants.py PTX=1 does) - a relative path then breaks class-kernel detection
+        # ("Quadrants kernels parameters must be type annotated"; found on the 5090, 6 Dec)
+        script = os.path.abspath(args[0])
+        sys.argv = [script] + args[1:]
+        sys.path.insert(0, os.path.dirname(script))
+        runpy.run_path(script, run_name="__main__")
