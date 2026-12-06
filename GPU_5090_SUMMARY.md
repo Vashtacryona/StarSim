@@ -83,3 +83,12 @@ the explanation is confirmed and the run can start without code changes.
 * `--rad-sums tree` (opt-in) now does the radiation solver's sums without atomics; tested
   on the 1050 (CHANGELOG 6 Dec).  Speed on the 3090 / 5090 still to be measured.
 
+## Update 6 Dec (evening): RTX 5090 measured again - the explanation above was incomplete
+* Quadrants 1.5.0 (Taichi fork, LLVM 22) emits real sm_120 code with native `atom.add.f64`,
+  and the f64 atomic sum still costs 1.31 ms (Taichi's emulated one: 1.27 ms).  So the slow
+  sums are mostly the hardware (same-address f64 atomic adds serialise), not the compiler
+  fallback.  A tree sum without atomics takes 0.043 ms.
+* starsim with `--rad-sums tree` on the 5090: 225 ms per substep instead of 1158 (5.1x),
+  same physics (Etot difference 3e-6 of |Egrav|), same speed under Taichi and Quadrants.
+  Details: NEXT_STEPS "RTX 5090: --rad-sums tree measured" and QUADRANTS_SUMMARY.md.
+

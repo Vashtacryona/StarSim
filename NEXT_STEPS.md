@@ -1512,3 +1512,37 @@ Recommendation: not now.  Items 1 (and rule 8 generally) are worth doing anyway;
 smoke test (t_vkops.py, t_quadrants.py) can be rerun after them.  A real AMD test needs a
 discrete AMD card (the integrated GPU has too little memory).
 
+## RTX 5090: --rad-sums tree measured, Quadrants on the GPU (6 Dec, vast.ai, Linux, fhc_100k ckpt 28838)
+
+Feature probe (t_quadrants.py, Quadrants 1.5.0, PTX=1 QD_NOPATCH=1): 16 PASS, 0 FAIL - the
+GTX 1050 work-around is not needed on Linux/sm_120.  PTX target sm_120; native atom.add.f64
+(6 files), no compare-and-swap loops.  Sums over 2M cells, ms per call:
+| | Taichi 1.7.4 (5 Dec) | Quadrants 1.5.0 |
+|---|---|---|
+| copy | 0.021 | 0.018 |
+| f64 atomic sum | 1.27 (emulated) | 1.31 (native) |
+| f32 atomic sum | 0.045 | 0.054 |
+| tree sum (no atomics) | - | 0.043 |
+**Correction**: GPU_5090_SUMMARY.md and "Rented GPUs" put the slow f64 sums down to Taichi's
+LLVM 15 emulating f64 atomics on an unknown chip.  With native atom.add.f64 the sum is just
+as slow, so the cost is the hardware (same-address f64 atomic adds serialise on this card;
+the 3090 shows it at ~0.6 ms).  A newer compiler does not fix it; avoiding the atomics does.
+
+starsim, 2 big steps (t_qdstep.py, STARSIM_ARCH=cuda; step 2 = 120 substeps, no compiling):
+| | step 1 (incl. compiling) | step 2 | ms per substep (step 2) | Etot after step 2 |
+|---|---|---|---|---|
+| Taichi, atomic sums | 214 s | 139 s | 1158 | -3.5409115e41 |
+| Taichi, --rad-sums tree | 44 s | 27 s | 225 | -3.5407559e41 |
+| Quadrants, --rad-sums tree | 66 s | 27 s | 225 | -3.5406629e41 |
+All three: rho_c 2.094342e-08, T_c 1575.87-1575.89 K, 186 substeps.  Etot differences
+3.0e-6 (Taichi tree) and 4.8e-6 (Quadrants tree) of |Egrav| against the atomic run, like the
+1050 A/B (3.4e-6; PASS threshold 3e-4).
+* --rad-sums tree: 5.1x faster on the 5090 (1158 -> 225 ms per substep).  For comparison at
+  this checkpoint: GTX 1050 1152 ms, RTX 3090 606 ms (atomic).  Estimated ~60 simulated yr
+  per wall hour at this phase (3090: 23.6 yr/h at 606 ms).
+* Quadrants: same speed as Taichi once compiled, slower first compile, same physics.  No
+  reason to use it on the 5090 now; it stays the fallback if a future card or Taichi problem
+  needs a newer compiler.
+* What limits the 225 ms is not yet profiled (bench_gpu.py KPROF=1 RADSUMS=tree on the next
+  rental; the 13 kernels with f64 atomics are the first suspects).
+

@@ -4,6 +4,18 @@ What changed, why, and how it was checked.  Newest first.  Status: **default** (
 every run), **opt-in** (needs a flag), **test only**.  Details and numbers are in
 NEXT_STEPS.md under the same dates; the owner's requirements are in PRINCIPLES.md.
 
+## 6 Dec 2026 - RTX 5090: --rad-sums tree 5.1x faster; Quadrants checked on the GPU (measurement)
+
+* What: no code change (qd_shim.py now runs scripts by absolute path, found on the 5090).
+  t_quadrants.py and t_qdstep.py on a rented RTX 5090 (Linux).
+* Check: Taichi 1158 ms per substep (atomic sums) -> 225 ms with --rad-sums tree; Quadrants
+  with tree also 225 ms; same rho_c, T_c; Etot within 5e-6 |Egrav|.  Quadrants emits sm_120
+  with native f64 atomics, which are as slow as Taichi's emulated ones: the earlier
+  explanation (compiler fallback) was incomplete - the hardware cost of same-address f64
+  atomics is the main cause.  NEXT_STEPS "RTX 5090: --rad-sums tree measured".
+* Status: --rad-sums tree stays opt-in (validated on the 1050 and now on the 5090);
+  recommended for runs on newer GPUs.
+
 ## 6 Dec 2026 - Vulkan (AMD + NVIDIA) tried with Taichi (test only)
 
 * What: tools/t_vkops.py (one kernel type per process on a chosen Vulkan device); the feature

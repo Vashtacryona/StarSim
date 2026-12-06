@@ -245,6 +245,10 @@ Run from the project root; all take `STARSIM_ARCH=cuda` to use the GPU (default 
   --fast-gpu / --rad-fused are slower on the 3090.  6 Dec: `--rad-sums tree` (opt-in) does
   those sums without atomics: same results (t_radsums, t_gpumode C PASS), same speed on the
   1050, no f64 atomics in the CG (t_ptxscan); expected ~2x on the 3090, not yet measured.
+  6 Dec evening, RTX 5090: --rad-sums tree 1158 -> 225 ms per substep (5.1x, same physics);
+  Quadrants emits native sm_120 f64 atomics that are just as slow, so the hardware, not the
+  compiler, was the main cause; Quadrants gives no extra speed (NEXT_STEPS "RTX 5090:
+  --rad-sums tree measured").
 * GPU memory: the run crashed twice (3 Dec 01:15, 01:40) adding the 13th level -
   allocations above ~2.7 GB fail intermittently on this card.  The packed radiation
   solver is now sized to the thick levels (~190 MB less).  More savings listed in

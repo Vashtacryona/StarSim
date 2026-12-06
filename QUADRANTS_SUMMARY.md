@@ -78,3 +78,15 @@ Separate venv (.venv-qd, Quadrants 1.5.0); the Taichi setup is untouched.
 * Would Quadrants accept a fix for sm_6x (problem 3b), or is Pascal officially unsupported?
 * Does Quadrants' CUDA graph support (`qd.graph`) reduce the per-launch overhead (~0.1 ms per
   launch on Windows, ~hundreds of launches per substep)?
+
+## Update 6 Dec (evening): tested on an RTX 5090 (Linux)
+* t_quadrants.py: 16 PASS, 0 FAIL without the 1050 work-around; PTX target sm_120, native
+  atom.add.f64.  But the native f64 atomic sum is as slow as Taichi's emulated one (1.31 vs
+  1.27 ms per 2M cells); a tree sum takes 0.043 ms.  So the 5090 slowdown was mostly the
+  hardware cost of same-address f64 atomics, not the old compiler.
+* starsim, 2 big steps from fhc_100k ckpt 28838: Taichi atomic 1158 ms per substep, Taichi
+  --rad-sums tree 225 ms, Quadrants --rad-sums tree 225 ms; same rho_c and T_c, Etot within
+  5e-6 of |Egrav|.
+* Conclusion: removing f64 atomics is the fix and works under plain Taichi; Quadrants adds no
+  speed today and stays the fallback.
+
