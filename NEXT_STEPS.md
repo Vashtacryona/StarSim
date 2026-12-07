@@ -1685,3 +1685,42 @@ at 138,267 yr in 100k, 125,850 yr in 500k).
   and the second core are robust at 100k; the first core's size and mass (and so everything
   that depends on them later: the mass reservoir around the second core, the outer envelope's
   temperature) are not yet converged.
+
+## Published collapse simulations: physics StarSim lacks, and their hardware (7 Dec, literature)
+Read (ar5iv full text, partly via summaries): Bate 2010, 2011; Wurster, Bate & Price 2018; Tomida
+et al. 2013, 2015; Vaytet et al. 2013, 2018; Bhandare et al. 2018; Ahmad et al. 2023, 2024;
+Hosokawa & Omukai 2009.  Not read: Larson 1969, Masunaga & Inutsuka 2000, Whitehouse & Bate 2006,
+Bhandare et al. 2020 (A&A 638, A86, "Birth of convective low-mass to high-mass second Larson cores").
+* In them, not in StarSim and not in any plan here:
+  * Hall effect (Wurster, Bate & Price 2018: all three non-ideal terms).  Our MHD plan has Ohmic +
+    ambipolar only.
+  * Multigroup (frequency-dependent) radiation: Vaytet 2013 (20 groups vs grey), Ahmad 2023 test
+    (4 groups).  StarSim is grey FLD.
+  * Helium ionisation (Bate 2010+, Tomida, Vaytet, Bhandare, Ahmad via their EOS).  StarSim keeps He
+    neutral.  Saha at rho 1e-2: He+ 0.7% at 3e4 K, 17% at 5e4 K, 80% at 1e5 K (H+ 2.4% at 2e4 K -
+    the run's 3% agrees).  Negligible in the second core now (2.2e4 K); needed once gas above ~4e4 K
+    is simulated (a resolved growing protostar, not with a sink).
+  * Non-ideal (Saumon-Chabrier-van Horn) EOS physics at protostellar densities: pressure
+    ionisation, Coulomb terms (Vaytet, Ahmad).  Emergent pressure here; would only matter for a
+    resolved protostar interior.
+  * Time-dependent dust evaporation (Bhandare 2018: dust-to-gas ratio with sublimation /
+    evaporation time-scales).  StarSim: opacity switch at ~1500 K.
+  * A resolved protostar followed for years without a sink: Ahmad 2023/2024, Bhandare 2020 found
+    the second core turbulent/convective from birth (driven at the accretion shock), and an inner
+    disc at break-up.  Our sink plan replaces that interior by a one-zone model.
+* Planned here already: rotation (and discs), ideal + Ohmic + ambipolar MHD (with a small
+  ionisation network: grains, K/Na thermal ionisation as in Tomida 2015 / Wurster 2018 / Marchand
+  2016), outflows (from MHD), sink + one-zone protostar with deuterium burning (Hosokawa & Omukai
+  type), accretion luminosity.  Implemented but not yet run: turbulent and massive-core presets
+  (Ahmad 2024 Mach 0.2-1; Bhandare 0.5-100 M_sun; Vaytet 2013 0.1-10 M_sun).
+* StarSim has what they do not: pressure/temperature/chemistry from particle collisions (no EOS
+  table), kinetic H2 dissociation/ionisation rates, separate dust temperature, line cooling and
+  cosmic-ray heating in the same run.
+* Hardware: all CPU clusters, no GPUs.  Bate 2010/2011: University of Exeter Supercomputer (SGI
+  Altix ICE 8200), 1e5-3e6 SPH particles.  Wurster+2018: Exeter Supercomputer, DiRAC [summary].
+  Tomida 2013: partly NEC SX-9 [summary]; Tomida 2015: Japan's HPCI [summary].  Vaytet 2018: CINES
+  Occigen [summary], <= 48 CPUs, 40,000 (ideal) and 180,000 (non-ideal) CPU-hours.  Bhandare 2018:
+  Isaac cluster (RZG Garching) and BinAC [summary].  Ahmad 2023: Alfven cluster (CEA) [summary],
+  2 x 32 cores, 2,054 h wall = 131,440 CPU-hours; Ahmad 2024: >= 100,000 CPU-hours per run
+  [summary].  Vaytet 2013, Hosokawa & Omukai 2009: not stated in the text read.  [summary] = from a
+  model summary of the page, not verbatim; confirm before quoting.
