@@ -5,7 +5,7 @@
 #       STARSIM_ARCH (default cuda), KPROF=1 Taichi kernel profiler (GPU-busy fraction)
 #       RADFUSED=1, RADPREC=mg (packed radiation options, default: as config.json), MG=s,c,omega
 #       LEVLOOP=1, GPUGRAV=1, FEWREADS=1 (launch/wait reductions); ALLFAST=1 sets all four
-#       RADSUMS=tree|atomic (--rad-sums; default: as config.json), KICKSUMS=tree|atomic (--kick-sums)
+#       RADFP64=1 (--rad-fp64: float64 radiation), RADCG64=1 (--rad-cg64: float64 CG vectors), RADSUMS=tree|atomic (--rad-sums; default: as config.json), KICKSUMS=tree|atomic (--kick-sums)
 # 1. environment: GPU, driver, Taichi, CuPy FFT against numpy (must agree)
 # 2. fixed costs: launching an empty kernel, waiting for a number from the GPU
 # 3. from the checkpoint, set up like starsim/run.py (kinetic pressure, SPH list, packed
@@ -48,6 +48,8 @@ from starsim.constants import yr
 run = _o.environ.get('CKPT_RUN', 'runs/fhc_100k_keep')
 cfg = json.load(open(_o.path.join(run, 'config.json')))
 cfg.update(arch=ARCH, profile=True, kernel_profiler=KPROF)
+if 'RADFP64' in _o.environ:                          # --rad-fp64 (radiation precision)
+    cfg['rad_fp64'] = _o.environ['RADFP64'] == '1'
 ck = _o.environ.get('CKPT_FILE') or sorted(glob.glob(_o.path.join(run, '*.npz')) +
                                            glob.glob(_o.path.join(run, 'checkpoints', '*.npz')))[-1]
 print("checkpoint", ck, "| arch", ARCH, "| kernel profiler", KPROF, flush=True)
@@ -93,6 +95,7 @@ H.fast_radiation = bool(cfg.get('fast_radiation', False))
 H.rad_fused = _o.environ.get('RADFUSED', '1' if cfg.get('rad_fused') else '0') == '1'
 H.rad_precond = _o.environ.get('RADPREC', cfg.get('rad_precond', 'jacobi') or 'jacobi')
 H.rad_sums = _o.environ.get('RADSUMS', cfg.get('rad_sums', 'atomic') or 'atomic')
+H.rad_cg64 = _o.environ.get('RADCG64', '1' if cfg.get('rad_cg64') else '0') == '1'
 H.kick_sums = _o.environ.get('KICKSUMS', cfg.get('kick_sums', 'atomic') or 'atomic')
 _all = _o.environ.get('ALLFAST') == '1'
 if _all:

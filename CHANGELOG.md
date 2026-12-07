@@ -4,6 +4,34 @@ What changed, why, and how it was checked.  Newest first.  Status: **default** (
 every run), **opt-in** (needs a flag), **test only**.  Details and numbers are in
 NEXT_STEPS.md under the same dates; the owner's requirements are in PRINCIPLES.md.
 
+## 8 Dec 2026 - `--rad-cg64` (float64 CG vectors) and `--rad-fp64` made usable (opt-in)
+
+* What: (1) new `--rad-cg64 on|off` (packed radiation solver): the CG vectors x, r, z, p, Ap in
+  float64, the operator coefficients and all radiation fields float32.  (2) `--rad-fp64` (all
+  radiation float64, existed) now takes on|off and can be changed on resume.  (3) With
+  `--rad-sums tree` and float64 vectors, the level-interface terms of matvec/make_diag are
+  gathered per cell (interface list sorted once per Newton pass on the host; new kernels
+  matvec_t, make_diag_t) instead of scattered with atomic adds, so no float64 atomics.
+  (4) update_t stores x instead of `+=` (Taichi compiles += on a field to an atomic add; one
+  writer per cell).  Float32 keeps the original scatter (matvec renamed matvec_a).  Tools:
+  bench_gpu RADFP64/RADCG64, t_ptxscan RADFP64/RADCG64, t_gpumode OPTS=rad_fp64 / rad_cg64.
+* Why: profiling for speed (radiation = 78% of a first-core substep on the 1050) showed the
+  float32 CG losing its convergence to round-off: ~2100-2300 iterations per solve, a different
+  number every repeat, residual falling only ~10% per 8 iterations; in float64 the same solve
+  takes 544 iterations (264 in the second core, against 2248).
+* Check (GTX 1050; NEXT_STEPS "Speed: the radiation CG loses its convergence ..."): one solve
+  from fhc_100k 28838: float32 6.2 s, --rad-fp64 3.0 s, --rad-cg64 2.5 s; errors vs a float64
+  1e-6 reference: E mean 1.8e-6 / 3.1e-7 / 3.5e-7, exchange q 1.5e-3 / 1.3e-5 / 3.5e-4.
+  t_ptxscan RADFP64=1 and RADCG64=1 (tree sums): PASS, no float64 atomics in the CG.
+  t_gpumode C, 4 big steps: --rad-fp64 PASS 1.66x, --rad-cg64 PASS 1.92x (same rho_c, T_c;
+  dEtot within 1e-5 |Egrav|).  t_radsums (float32 path after the change): PASS, 14% faster per
+  iteration.  Resume on/off tested on a checkpoint copy.
+  Failures: at fhc_100k 40862 (second core, 20 levels) --rad-fp64 filled the 3 GB card and ran
+  6x slower (paging), and --rad-cg64 ran out of GPU memory rebuilding the packed solver.
+* Status: opt-in.  --rad-cg64 (with --rad-sums tree) recommended on the 1050 below ~16 levels
+  and on rented GPUs (not measured there yet); not on the 1050 at 20 levels until memory is
+  freed (NEXT_STEPS lists which arrays).
+
 ## 7 Dec 2026 - `--compensated-drift`: positions keep what float32 rounding drops (opt-in)
 
 * What: particle positions are float32 in AU and every particle drifts every finest substep.

@@ -512,7 +512,7 @@ def default_config(a):
                 ckpt_min=a.ckpt_min if a.ckpt_min is not None else 20.0, max_hours=a.max_hours if a.max_hours is not None else 12.0, seed=a.seed, jeans_cells=4.0, T_bg=a.t_bg,
                 max_levels=a.max_levels if a.max_levels is not None else 20,
                 refine_jeans=a.refine_jeans if a.refine_jeans is not None else 16.0, n_min=8, profile=a.profile,
-                rad_fp64=a.rad_fp64, rad_every=a.rad_every, rad_solver=a.rad_solver,
+                rad_fp64=a.rad_fp64 == "on", rad_every=a.rad_every, rad_solver=a.rad_solver,
                 hts=not a.no_hts, max_rung=a.max_rung,
                 split=not a.no_split, split_factor=a.split_factor,
                 jeans_particles=a.jeans_particles if a.jeans_particles is not None else 1000.0,
@@ -526,7 +526,7 @@ def default_config(a):
                 fast_radiation=a.fast_radiation != "off",
                 rad_fused=a.rad_fused == "on",
                 rad_precond=a.rad_precond or "jacobi", rad_sums=a.rad_sums or "atomic",
-                kick_sums=a.kick_sums or "atomic", compensated_drift=a.compensated_drift == "on",
+                kick_sums=a.kick_sums or "atomic", rad_cg64=a.rad_cg64 == "on", compensated_drift=a.compensated_drift == "on",
                 lev_loops=a.lev_loops == "on", gpu_gravity=a.gpu_gravity == "on",
                 few_reads=a.few_reads == "on",
                 grav_split=a.grav_split or "cell", exact_rounding=a.exact_rounding == "on",
@@ -640,6 +640,12 @@ def main(argv=None):
                          "the GTX 1050 but slow on RTX 3090 and emulated on GPUs newer than Taichi knows "
                          "(RTX 40xx/50xx, H100).  tree: three passes without atomics, fixed order (the "
                          "same scalars every run).  Same equations, same accuracy.  Kept by the run once set")
+    ap.add_argument("--rad-cg64", choices=["on", "off"], default=None,
+                    help="(opt-in, experimental, 8 Dec) packed radiation solver (--fast-radiation): the CG "
+                         "vectors in float64, the operator and the radiation fields float32.  The float32 CG "
+                         "loses its convergence to round-off (~4x more iterations); this keeps CG's "
+                         "convergence for ~5 extra arrays per thick level (--rad-fp64 doubles all radiation "
+                         "memory).  Use with --rad-sums tree (no float64 atomics).  Kept by the run once set")
     ap.add_argument("--kick-sums", choices=["atomic", "tree"], default=None,
                     help="(opt-in, experimental, 6 Dec) how the kicks' float64 energy ledger (kinetic-"
                          "pressure booking and the gravity-work diagnostic) is summed.  atomic (default, the "
@@ -724,8 +730,12 @@ def main(argv=None):
                     help="solve the (implicit) radiation every N steps with the accumulated time step")
     ap.add_argument("--rad-solver", default="jacobi", choices=["jacobi", "mg"],
                     help="radiation preconditioner: jacobi (cheap iterations) or mg (multigrid, fewer iterations)")
-    ap.add_argument("--rad-fp64", action="store_true",
-                    help="64-bit radiation solver (more accurate far from the core; much slower on GeForce cards)")
+    ap.add_argument("--rad-fp64", nargs="?", const="on", default=None, choices=["on", "off"],
+                    help="float64 radiation fields and solver (opt-in).  Measured 8 Dec on the GTX 1050: the "
+                         "float32 CG loses its convergence to round-off (4x more iterations), so float64 is "
+                         "faster overall (1.6x whole-run speed in the first-core phase) and more accurate.  "
+                         "Use with --rad-sums tree on fast GPUs (no float64 atomics in the CG then).  "
+                         "Stored in config.json; can be changed on resume")
     a = ap.parse_args(argv)
     if a.fast_gpu:
         for _k in ("rad_fused", "lev_loops", "gpu_gravity", "few_reads"):
@@ -770,7 +780,9 @@ def main(argv=None):
         if a.rad_fused is not None: cfg["rad_fused"] = a.rad_fused == "on"
         if a.rad_precond is not None: cfg["rad_precond"] = a.rad_precond
         if a.rad_sums is not None: cfg["rad_sums"] = a.rad_sums
+        if a.rad_fp64 is not None: cfg["rad_fp64"] = a.rad_fp64 == "on"
         if a.kick_sums is not None: cfg["kick_sums"] = a.kick_sums
+        if a.rad_cg64 is not None: cfg["rad_cg64"] = a.rad_cg64 == "on"
         if a.compensated_drift is not None: cfg["compensated_drift"] = a.compensated_drift == "on"
         for _k in ("lev_loops", "gpu_gravity", "few_reads"):
             if getattr(a, _k) is not None: cfg[_k] = getattr(a, _k) == "on"
@@ -821,11 +833,21 @@ def main(argv=None):
     sim.H.rad_precond = cfg.get("rad_precond", "jacobi") or "jacobi"
     sim.H.rad_sums = cfg.get("rad_sums", "atomic") or "atomic"
     sim.H.kick_sums = cfg.get("kick_sums", "atomic") or "atomic"
+    sim.H.rad_cg64 = bool(cfg.get("rad_cg64", False))
+    if sim.H.rad_cg64:
+        print("radiation CG vectors in float64 (--rad-cg64 on, experimental)" +
+              ("" if sim.H.rad_sums == "tree" else "; with --rad-sums atomic the CG uses float64 atomic adds "
+               "(slow on RTX 30xx and newer: add --rad-sums tree there)") +
+              ("; not used with --rad-precond mg" if sim.H.rad_precond == "mg" else ""))
     if sim.H.kick_sums != "atomic":
         print(f"kick energy ledger summed without float64 atomics (--kick-sums {sim.H.kick_sums}, experimental)")
     sim.H.compensated_drift = bool(cfg.get("compensated_drift", False))
     if sim.H.compensated_drift:
         print("drift keeps what float32 rounding of positions drops (--compensated-drift on, experimental)")
+    if cfg.get("rad_fp64", False):
+        print("radiation in float64 (--rad-fp64 on)" + ("" if cfg.get("rad_sums") == "tree" else
+              "; with --rad-sums atomic its CG uses float64 atomic adds (slow on RTX 30xx and newer: "
+              "add --rad-sums tree there)"))
     for _k in ("lev_loops", "gpu_gravity", "few_reads"):
         setattr(sim.H, _k, bool(cfg.get(_k, False)))
     _on = [k.replace("_", "-") for k in ("lev_loops", "gpu_gravity", "few_reads") if getattr(sim.H, k)]

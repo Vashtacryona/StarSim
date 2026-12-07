@@ -1792,3 +1792,96 @@ original drift kernel had one and no longer appears in the list: 11 kernels left
   contracts somewhat faster with the fix (gas now moves): second-core results of fhc_100k and
   be_500k_5090 (and the first-core outer structure, still to be checked) should be re-run with it.
 * Recommended for new runs and resumes (opt-in until the owner decides): --compensated-drift on.
+
+## Speed: the radiation CG loses its convergence to float32 round-off (8 Dec night, GTX 1050)
+
+Profile, fhc_100k ckpt 28838 (first core, 14 levels, 6 thick), one big step, --rad-sums tree
+--kick-sums tree, kernel profiler on (runs/bench_28838_kprof.txt): 1679 ms per substep, of it
+radiation 1315 (78%), kinetic pressure 133, collisions 101, gravity 38, deposit 33, kick+drift 9.
+~290 CG iterations per substep (~1150 per solve, one solve every 4 substeps).  So on this card
+per-level kernel skipping / active lists (kick+drift 9 ms) would gain nothing; the CG is it.
+
+Residual history of one solve from that state (scratch script, max relative residual every
+8 iterations): in float32 it falls fast to ~0.2, then only ~10% per 8 iterations, linearly in
+log, 2104-2344 iterations to 1e-4 (and a different count every repeat).  The same solve with
+the radiation in float64 (the old --rad-fp64 flag): 544 iterations, the same every repeat.
+That is the signature of CG losing its conjugacy to round-off, not of a hard operator.
+
+| one solve, tol 1e-4 (after compiling) | iterations | time | E mean err | E max err | q err |
+|---|---|---|---|---|---|
+| float32 (default) | 2080-2168 | 6.1-6.3 s | 1.8e-6 | 5.8e-4 | 1.5e-3 |
+| float64 | 544 | 2.9 s | 3.0e-7 | 4.1e-5 | 1.4e-5 |
+| float64, interface terms gathered (below) | 544 | 3.0 s | 3.1e-7 | 4.1e-5 | 1.3e-5 |
+Errors against float64 at 1e-6 (984 iterations).  A float64 iteration costs 1.8x a float32 one
+on the 1050 (5.3 vs 2.9 ms), 4x fewer of them: 2.1x faster and 6-100x more accurate.
+
+Rule 8: with float64 fields the level-interface terms of the packed CG (matvec, make_diag,
+scattered with atomic adds) and update_t's `x[J] += ...` (Taichi compiles += on a field as an
+atomic) became float64 atomics (t_ptxscan RADFP64=1: FAIL matvec, update_t; make_diag too).
+Fixed: update_t stores instead of adding (one writer per cell), and with --rad-sums tree and
+float64 the interface list is grouped per fine cell and per coarse cell (host sort once per
+Newton pass, a fixed order) and each cell's terms are added by one thread (matvec_t,
+make_diag_t).  t_ptxscan RADFP64=1 RADSUMS=tree: PASS, the 11 remaining float64-atomic
+kernels are the same as in float32.  Float32 keeps the original scatter: with the gather the
+float32 tree solve became bit-reproducible (t_radsums T2 = T) but 5% slower per iteration, and
+its stage-1 round-off check against the atomic version was just outside its limit (q 1.7e-6,
+limit 1e-6; stage 2 accuracy PASS), so it was not adopted for float32.
+
+Whole run, bench_gpu 2 big steps from 28838 (profiler off): float32 1562 ms per substep, 11.7
+yr/h; float64 933 ms, 18.7 yr/h (1.6x).  Same first big step (120 substeps both): radiation
+844 -> 544 ms per substep.
+t_gpumode C, 4 big steps, OPTS=rad_fp64,rad_sums=tree vs the original: PASS, dEtot differs by
+5.8e-6 |Egrav| (-1.16e38 vs -1.46e38 erg over 4 big steps), wall 630 -> 379 s (1.66x), rho_c
+2.185e-8 both, T_c 1597.8 vs 1597.9.
+Resume test (copy of 28838 in runs/_t_fp64): --rad-fp64 on stored in config.json, run 16-23 yr/h.
+
+Memory: each level has 14 radiation fields of 64^3 cells (1 MB each in float32, 2 MB in float64):
++14.7 MB per level
+(+~290 MB at 20 levels) plus the packed solver's 14 arrays per thick level (+~15 MB each):
+estimated +300-450 MB.  Fine for 100k on the 1050 and on rented cards; a 500k run on the 1050
+(crashed at ~2.7 GB adding level 13 on 3 Dec) would likely not fit.  Not measured.  Possible
+saving: the default solver's per-level CG arrays (cg_r, cg_p, cg_Ap, cg_z, diag, rhs) are unused
+with --fast-radiation.
+
+On faster GPUs (not measured): GeForce float64 throughput is 1/32 (1050) to 1/64 (RTX 30xx-50xx)
+of float32, but these kernels are memory-bound; float64 doubles the bytes per iteration and
+cuts iterations 4x, so ~2x is expected there too.  Measure on the next rental (bench_gpu
+RADFP64=1 RADSUMS=tree KICKSUMS=tree).
+
+Second-core phase (fhc_100k ckpt 40862, 20 levels, 12 thick): one solve in isolation, float32
+2248 iterations 12.8 s, float64 264 iterations 3.0 s (4.3x).  But in the whole run --rad-fp64 was
+6x SLOWER (bench_gpu: 2772 -> 16565 ms per substep): GPU memory reached 2959 of 3072 MB
+(nvidia-smi every 10 s, runs/gpumem_40862_fp1.txt) and every kernel slowed (one matvec 105 ms;
+gravity and heating/cooling 3-7x too) - Windows pages GPU memory to host RAM when it is
+over-full.  All radiation fields in float64 cost ~+480 MB at 20 levels; it does not fit there.
+
+So a second option, --rad-cg64 (opt-in): only the CG vectors (x, r, z, p, Ap) in float64; the
+operator coefficients (a, k, diag, rhs) and all mesh radiation fields stay float32.  A symmetric
+operator stored in float32 is still an exact symmetric operator, so CG in float64 keeps its
+convergence on it.  ~+70 MB at 14 packed levels.
+| one solve, tol 1e-4 | iterations | time | E mean err | E max err | q err |
+|---|---|---|---|---|---|
+| 28838 float32 | 2080-2168 | 6.1-6.3 s | 1.8e-6 | 5.8e-4 | 1.5e-3 |
+| 28838 --rad-cg64 | 544 | 2.5 s | 3.5e-7 | 4.1e-5 | 3.5e-4 |
+| 40862 float32 | 2248 | 12.8 s | | | |
+| 40862 --rad-cg64 | 264 | 2.7 s | | | |
+t_ptxscan RADCG64=1 RADSUMS=tree: PASS (no float64 atomics in the CG; same 11 elsewhere).
+BUT bench_gpu from 40862 with --rad-cg64 ran out of GPU memory: CUDA_ERROR_OUT_OF_MEMORY in
+cuMemAllocAsync when the packed solver was rebuilt for more thick levels (peak 2509 MB logged
+before it).  The float32 run survives the same rebuild.  On the 1050, 100k particles at 20
+levels leave no room for even ~70 MB more.  Memory that could be freed for it: the default
+solver's per-level arrays cg_r, cg_p, cg_Ap, cg_z, diag (5 x 1 MB x 20 levels = 100 MB) are
+allocated but unused with --fast-radiation (they are global fields referenced by many grid.py
+kernels, so allocating them only when the default solver runs is a careful change, not done).
+t_gpumode C, 4 big steps from 28838, OPTS=rad_cg64,rad_sums=tree vs the original: PASS, dEtot
+differs by 8.1e-6 |Egrav| (-1.70e38 vs -1.28e38 erg), wall 644 -> 335 s (1.92x), rho_c 2.185e-8
+vs 2.191e-8, T_c 1597.8 vs 1597.7.  (--rad-fp64 in the same test: 1.66x.)
+t_radsums after the changes (float32, tree vs atomic): stage 1 and 2 PASS; update_t's store
+instead of += also made the float32 tree iteration 14% cheaper (2.90 -> 2.49 ms).
+
+Recommendation: --rad-cg64 on with --rad-sums tree wherever the memory allows: on the 1050 in
+the first-core phase (fhc_100k: 12 -> ~22 yr/h expected from the 1.92x), and on rented GPUs
+(not yet measured there; expected similar or better since the iterations fall 4-8x).  NOT on the
+1050 at 20 levels (out of memory, above).  --rad-fp64: only where memory is plentiful; cg64 is
+faster and nearly as accurate.  Next: free the unused default-solver arrays (above) so cg64 fits
+the 1050 second core; measure on a rental.

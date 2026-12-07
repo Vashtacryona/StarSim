@@ -148,6 +148,7 @@ class Hierarchy:
         self.rad_precond = "jacobi"
         self.rad_mg = (1, 8, 0.8)
         self.rad_sums = "atomic"         # --rad-sums tree (opt-in, 6 Dec): CG sums without f64 atomics
+        self.rad_cg64 = False            # --rad-cg64 on (opt-in, 8 Dec): packed CG vectors in float64
         self.kick_sums = "atomic"        # --kick-sums tree (opt-in, 6 Dec): kick energy ledger without f64 atomics
         self.compensated_drift = False   # --compensated-drift on (opt-in, 7 Dec): drift keeps what float32 rounding drops
         # launch/wait reductions (opt-in, 5 Dec): --lev-loops one deposit kernel for all levels;
@@ -710,10 +711,11 @@ class Hierarchy:
             ps = getattr(self, "_packed", None)
             opts = dict(fused=self.rad_fused, precond=self.rad_precond,
                         mg_sweeps=self.rad_mg[0], mg_coarse=self.rad_mg[1], mg_omega=self.rad_mg[2],
-                        sums=self.rad_sums)
-            want = (self.rad_fused, self.rad_precond, tuple(self.rad_mg), self.rad_sums)
+                        sums=self.rad_sums,
+                        vec_fp=ti.f64 if (self.rad_cg64 and self.rad_precond != "mg") else None)
+            want = (self.rad_fused, self.rad_precond, tuple(self.rad_mg), self.rad_sums, opts["vec_fp"] or _g.RAD_FP)
             if ps is not None and (ps.fused, ps.precond, (ps.mg_sweeps, ps.mg_coarse, ps.mg_omega),
-                                   ps.sums) != want:
+                                   ps.sums, ps.vfp) != want:
                 ps.release(); ps = self._packed = None       # solver options changed
             if ps is None or ps.L < len(levs):
                 # arrays for the thick levels plus two more; rebuilt (old ones freed) when

@@ -38,6 +38,8 @@ def setup(opts, profile=False):
     from starsim import grid as _grid
     cfg = json.load(open(_o.path.join(run, 'config.json')))
     cfg.update(arch=ARCH, profile=profile)
+    if 'rad_fp64' in opts:                               # a config key (radiation precision is fixed at set-up)
+        opts = dict(opts); cfg['rad_fp64'] = opts.pop('rad_fp64') not in (False, '0', 'off')
     sim = Simulation(cfg, state=dict(np.load(ck)))
     H, g = sim.H, sim.gas
     _grid.Mesh.rtol = float(cfg.get('rad_rtol', 1e-3) or 1e-3)

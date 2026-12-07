@@ -24,8 +24,13 @@ class PackedSolver:
     TT, TU = 65536, 256                              # --rad-sums tree: threads of passes 1 and 2
 
     def __init__(self, N, L, fp, fused=False, precond="jacobi", mg_sweeps=1, mg_coarse=8, mg_omega=0.8,
-                 sums="atomic"):
-        """fused: CG with two kernels per iteration (opt-in, 5 Dec; see solve()).
+                 sums="atomic", vec_fp=None):
+        """vec_fp: precision of the CG vectors x, r, z, p, Ap (default fp).  --rad-cg64 (opt-in,
+        8 Dec): float64 vectors with float32 operator coefficients - the float32 CG loses its
+        conjugacy to round-off (4x more iterations, NEXT_STEPS "Speed: the radiation CG ...");
+        a symmetric operator stored in float32 is still exact, so the float64 recurrences keep
+        CG's convergence at a fraction of --rad-fp64's memory.  Not with mg (asserted).
+        fused: CG with two kernels per iteration (opt-in, 5 Dec; see solve()).
         precond: "jacobi" (diagonal, the original) or "mg" (opt-in, 5 Dec: a multigrid
         V-cycle per level, see _mg_apply).
         sums: "atomic" (the original: kernel-local float64 accumulators, which Taichi turns
@@ -41,6 +46,13 @@ class PackedSolver:
         self.fused, self.precond = bool(fused), precond
         assert sums in ("atomic", "tree"), sums
         self.sums = sums
+        self.vfp = vec_fp if vec_fp is not None else fp
+        assert self.vfp == fp or precond != "mg", "float64 CG vectors are not implemented for the mg preconditioner"
+        # interface terms gathered per cell (no atomic adds) where scattering them would compile
+        # to float64 atomics: tree sums with float64 fields (--rad-fp64).  Float32 keeps the
+        # original scatter (float32 atomics; tested 8 Dec: the gather makes the tree solve
+        # bit-reproducible but each float32 iteration 5% slower on the 1050)
+        self.gather_if = sums == "tree" and (fp == ti.f64 or self.vfp == ti.f64)
         self.mg_sweeps, self.mg_coarse, self.mg_omega = int(mg_sweeps), int(mg_coarse), float(mg_omega)
         sh = (L, N, N, N)
         fb = ti.FieldsBuilder()
@@ -49,7 +61,8 @@ class PackedSolver:
             a = ti.field(dt) if n == 0 else ti.Vector.field(n, dt)
             fb.dense({4: ti.ijkl, 2: ti.ij, 1: ti.i}[len(shape)], shape).place(a)
             return a
-        self.x, self.r, self.z, self.p, self.Ap = f(), f(), f(), f(), f()
+        vf = self.vfp
+        self.x, self.r, self.z, self.p, self.Ap = f(vf), f(vf), f(vf), f(vf), f(vf)
         self.rhs, self.a, self.diag = f(), f(), f()
         self.k = f(fp, 6)                            # face coefficients (-x,+x,-y,+y,-z,+z)
         self.mask = f(ti.i8)                         # 1: unknown (uncovered cell of a thick level)
@@ -59,11 +72,18 @@ class PackedSolver:
         self.if_k = f(fp, 0, (nif,))
         self.nif = ti.field(ti.i32)
         fb.place(self.nif)
+        if self.gather_if:
+            # interface terms without atomic adds (8 Dec): the list grouped by fine cell (oc: entry
+            # order, sc: group starts) and by coarse cell (op, sp), sorted on the host (_seg_build)
+            self.if_oc, self.if_op = f(ti.i32, 0, (nif,)), f(ti.i32, 0, (nif,))
+            self.if_sc, self.if_sp = f(ti.i32, 0, (nif + 1,)), f(ti.i32, 0, (nif + 1,))
+            self.nsc, self.nsp = ti.field(ti.i32), ti.field(ti.i32)
+            fb.place(self.nsc, self.nsp)
         self.S = f(ti.f64, 0, (8,))                  # 0 rz, 1 pAp, 2 rz_new, 3 max rel. residual
         if sums == "tree":
             self.part = f(ti.f64, 0, (self.TT,))     # pass-1 partial sums (one per thread)
         if self.fused:
-            self.p2 = f()                            # second direction buffer (old p -> new p)
+            self.p2 = f(self.vfp)                    # second direction buffer (old p -> new p)
             # fused CG scalars as 0-D fields: Taichi reduces atomic sums into a 0-D field per
             # thread block, but not sums into an element of an array (8x slower on the 1050)
             self.fR, self.fRn, self.fP, self.fbeta, self.falpha = [ti.field(ti.f64) for _ in range(5)]
@@ -158,6 +178,30 @@ class PackedSolver:
             ti.atomic_add(self.diag[self.if_c[q]], self.if_k[q])
             ti.atomic_add(self.diag[self.if_p[q]], self.if_k[q])
 
+    def _seg_build(self):
+        """--rad-sums tree with --rad-fp64: group the interface list (made by pack_interface, in an order set by
+        atomic counters) by fine cell and by coarse cell, each group in a fixed order (sorted by
+        the other cell), so matvec_t and make_diag_t can add a cell's interface terms with one
+        thread and no atomics.  Host sort, once per Newton pass."""
+        nq = int(self.nif[None])
+        nf = self.if_oc.shape[0]
+        if nq == 0:
+            self.nsc[None] = 0; self.nsp[None] = 0
+            return
+        N = self.N
+        c = self.if_c.to_numpy()[:nq].astype(np.int64)
+        pp = self.if_p.to_numpy()[:nq].astype(np.int64)
+        flat = lambda a: ((a[:, 0] * N + a[:, 1]) * N + a[:, 2]) * N + a[:, 3]
+        fc, fpp = flat(c), flat(pp)
+        for key, other, of, sf, nf_ in ((fc, fpp, self.if_oc, self.if_sc, self.nsc),
+                                        (fpp, fc, self.if_op, self.if_sp, self.nsp)):
+            o = np.lexsort((other, key))
+            ks = key[o]
+            st = np.flatnonzero(np.r_[True, ks[1:] != ks[:-1]])
+            oa = np.zeros(nf, np.int32); oa[:nq] = o
+            sa = np.zeros(nf + 1, np.int32); sa[:len(st)] = st; sa[len(st)] = nq
+            of.from_numpy(oa); sf.from_numpy(sa); nf_[None] = len(st)
+
     @ti.func
     def _nb(self, src: ti.template(), J4, d, t):
         Jn = J4
@@ -166,7 +210,73 @@ class PackedSolver:
         return src[Jn]
 
     @ti.kernel
-    def matvec(self, src: ti.template(), dst: ti.template(), nl: ti.i32):
+    def make_diag_t(self, nl: ti.i32):
+        """make_diag with the interface terms gathered per cell (--rad-sums tree, no atomics)"""
+        for j, i0, i1, i2 in ti.ndrange(nl, self.N, self.N, self.N):
+            J4 = ti.Vector([j, i0, i1, i2])
+            kk = self.k[J4]
+            self.diag[J4] = self.a[J4] + kk.sum() if self.mask[J4] == 1 else 1.0
+        for g in range(self.nsc[None]):
+            q0 = self.if_sc[g]; q1 = self.if_sc[g + 1]
+            c4 = self.if_c[self.if_oc[q0]]
+            acc = self.diag[c4]
+            for e in range(q0, q1):
+                acc += self.if_k[self.if_oc[e]]
+            self.diag[c4] = acc
+        for g in range(self.nsp[None]):
+            q0 = self.if_sp[g]; q1 = self.if_sp[g + 1]
+            p4 = self.if_p[self.if_op[q0]]
+            acc = self.diag[p4]
+            for e in range(q0, q1):
+                acc += self.if_k[self.if_op[e]]
+            self.diag[p4] = acc
+
+    @ti.kernel
+    def matvec_t(self, src: ti.template(), dst: ti.template(), nl: ti.i32):
+        """matvec with the interface terms gathered per cell (--rad-sums tree): each cell's
+        terms added by one thread in a fixed order, no atomic adds (rule 8: with --rad-fp64 the
+        scatter version compiles to float64 atomics)"""
+        for j, i0, i1, i2 in ti.ndrange(nl, self.N, self.N, self.N):
+            J4 = ti.Vector([j, i0, i1, i2])
+            dst[J4] = self._mv_cell(src, J4)
+        for g in range(self.nsc[None]):
+            q0 = self.if_sc[g]; q1 = self.if_sc[g + 1]
+            c4 = self.if_c[self.if_oc[q0]]
+            acc = dst[c4]
+            for e in range(q0, q1):
+                q = self.if_oc[e]
+                acc += self.if_k[q] * (src[c4] - src[self.if_p[q]])
+            dst[c4] = acc
+        for g in range(self.nsp[None]):
+            q0 = self.if_sp[g]; q1 = self.if_sp[g + 1]
+            p4 = self.if_p[self.if_op[q0]]
+            acc = dst[p4]
+            for e in range(q0, q1):
+                q = self.if_op[e]
+                acc -= self.if_k[q] * (src[self.if_c[q]] - src[p4])
+            dst[p4] = acc
+
+    @ti.func
+    def _mv_cell(self, src: ti.template(), J4):
+        v = src[J4]
+        if self.mask[J4] == 1:
+            xi = src[J4]
+            v = self.a[J4] * xi
+            kk = self.k[J4]
+            for d in ti.static(range(3)):
+                for t in ti.static(range(2)):
+                    if kk[2 * d + t] != 0:
+                        v += kk[2 * d + t] * (xi - self._nb(src, J4, d, t))
+        return v
+
+    def matvec(self, src, dst, nl):
+        if self.gather_if:
+            self.matvec_t(src, dst, nl)
+        else:
+            self.matvec_a(src, dst, nl)
+
+    @ti.kernel
+    def matvec_a(self, src: ti.template(), dst: ti.template(), nl: ti.i32):
         for j, i0, i1, i2 in ti.ndrange(nl, self.N, self.N, self.N):
             J4 = ti.Vector([j, i0, i1, i2])
             if self.mask[J4] == 1:
@@ -347,7 +457,8 @@ class PackedSolver:
                 i = t + kk * self.TT
                 if i < M:
                     J4 = self._cell(i)
-                    self.x[J4] += ti.cast(alpha * ti.cast(self.p[J4], ti.f64), self.x.dtype)
+                    # a plain store: += on a field compiles to an atomic add (float64 with --rad-fp64)
+                    self.x[J4] = self.x[J4] + ti.cast(alpha * ti.cast(self.p[J4], ti.f64), self.x.dtype)
                     r = self.r[J4] - ti.cast(alpha * ti.cast(self.Ap[J4], ti.f64), self.r.dtype)
                     self.r[J4] = r
                     if prec == 1:
@@ -755,7 +866,11 @@ class PackedSolver:
             self.nif[None] = 0
             for j in range(1, nl):
                 self.pack_interface(j, levs[j], levs[j - 1], lops[j - 1], sc[j], sc[j - 1], kD)
-            self.make_diag(nl)
+            if self.gather_if:
+                self._seg_build()
+                self.make_diag_t(nl)
+            else:
+                self.make_diag(nl)
             nq = int(self.nif[None]) if self.fused else 0
             if mg:
                 self._mg_build(nl)
