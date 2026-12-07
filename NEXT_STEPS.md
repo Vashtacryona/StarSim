@@ -1724,3 +1724,33 @@ Bhandare et al. 2020 (A&A 638, A86, "Birth of convective low-mass to high-mass s
   2 x 32 cores, 2,054 h wall = 131,440 CPU-hours; Ahmad 2024: >= 100,000 CPU-hours per run
   [summary].  Vaytet 2013, Hosokawa & Omukai 2009: not stated in the text read.  [summary] = from a
   model summary of the page, not verbatim; confirm before quoting.
+
+## FOUND 7 Dec: float32 positions lose most of each substep's drift (not yet tested in a run)
+Particle positions are float32 in AU (dsmc.py Gas.x) and every particle drifts every finest
+substep (run.py advance: H.root.drift(h * unit); grid.py drift: x += v dt).  When the substep is
+short, v dt is below half the float32 spacing of x (2e-6 AU at 16-32 AU from the origin; the core
+sits at ~21 AU), so the move rounds to zero or to a whole spacing.  Measured offline on
+be_500k_5090 snapshots (x from the snapshot, v float16 from the snapshot, dt = mean substep
+between snapshots; scratch script, one substep x + v dt in float32):
+| snap | rho_c | substep | components that do not move | median rounding error / move |
+|---|---|---|---|---|
+| 60 | 6e-15 | 5.3 yr | 0.0% | 3e-4 |
+| 150 | 8.4e-9 | 1.3e5 s | 39% (0.5% where rho > 1e-9) | 32% (0.5%) |
+| 200 | 2.2e-8 | 8.2e4 s | 50% (1.0%) | 49% (0.9%) |
+| 250 | 4.2e-8 | 6.7e4 s | 54% (0.8%) | 56% (0.7%) |
+| 280 | 2.3e-5 | 3.2e3 s | 86% (1.0%) | 100% (0.9%) |
+| 290 | 8.0e-3 | 191 s | 92% (15%) | 100% (13%) |
+So through the whole first-core phase about half of the gas (the slow envelope) does not move,
+or moves by rounding, each substep, while it is still kicked; in the second-core phase almost
+all of it, including 15% of the dense gas.  Expected consequences (none measured yet): envelope
+infall held up (first-core accretion, mass, size - possibly part of the 100k/500k difference,
+since the substep history differs); kicks without the matching moves = gravity work not matching
+the change of Egrav (candidate for part of the slow Etot fall, ~1% of the gravity work, which the
+stencil/level tests did not fully explain).
+Fix options (opt-in, A/B from ckpt 46051 or fhc_100k 28838 with t_core/t_estage):
+(a) compensated drift: one extra float32 per component keeps the part of v dt that rounding
+    dropped and adds it next time (Kahan); exact to ~1e-7 of a move, 12 bytes per particle,
+    keeps drifting every substep; (b) drift each level with its own step (the "local work" idea;
+    moves 2^k times larger); (c) float64 positions or positions relative to the finest box.
+(a) is the smallest change.  Check first: the same table from a checkpoint (exact v, exact
+substep) instead of snapshots.
