@@ -725,6 +725,8 @@ class Hierarchy:
                     ps.release()
                 ps = self._packed = PackedSolver(self.N, len(levs) + 2, _g.RAD_FP, **opts)
             return ps.solve(self, levs, dts, maxit=maxit, check=check)
+        for l in levs:
+            l.ensure_cg()                      # default solver: its work arrays, made on first use
         if not hasattr(self, "_S"):
             self._S = ti.field(ti.f64, 8)
         S = self._S

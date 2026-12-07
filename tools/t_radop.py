@@ -25,6 +25,8 @@ dts = H.level_timesteps(cfg['cfl'], cfg['ff_frac'])
 dt_s = cfg.get('rad_every', 4) * float(np.nanmin(dts)) * yr
 H.radiation(dt_s)                                  # sets k_thick, bc_vac, fields (default solver)
 levs = H.levels[H.k_thick:]
+for l in levs:
+    l.ensure_cg()
 nl = len(levs); N = H.N
 ref = levs[0].dx_cm; sc = [l.dx_cm / ref for l in levs]
 kD = dt_s / ref ** 2; kvac = dt_s * 0.5 * c / ref

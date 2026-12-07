@@ -1885,3 +1885,19 @@ the first-core phase (fhc_100k: 12 -> ~22 yr/h expected from the 1.92x), and on 
 1050 at 20 levels (out of memory, above).  --rad-fp64: only where memory is plentiful; cg64 is
 faster and nearly as accurate.  Next: free the unused default-solver arrays (above) so cg64 fits
 the 1050 second core; measure on a rental.
+
+Memory freed (8 Dec, later): the default solver's work arrays diag, cg_r, cg_p, cg_Ap, cg_z are
+now made on first use (Mesh.ensure_cg; called by the default composite solve, fld_solve,
+radbench, t_radop), so with --fast-radiation they are never allocated (~100 MB at 20 levels).
+t_radcmp (default solver twice vs packed, be_500k_sph2 ckpt 33146): runs, same agreement as
+before (q |A2-A| 3.9e-7, |B-A| 8.7e-7).  Then from fhc_100k 40862 (second core, 20 levels) on the
+1050 with --rad-cg64 --rad-sums tree:
+* bench_gpu, 1 big step: 1047 ms per substep (float32: 2772), radiation 628 ms (2354); GPU
+  memory peak 2703 MB (fits; no out-of-memory).  0.022 simulated yr/h instead of 0.0084.
+* t_gpumode C, 2 big steps vs the original: PASS, dEtot differs by 3.0e-5 |Egrav|, wall 586 ->
+  218 s (2.69x), rho_c 0.01028 both, T_c 23611 vs 23607 K.  (dEtot +6.3e40 in both: the test runs
+  without --compensated-drift, see above.)
+So --rad-cg64 now fits the 1050 through the second core at 100k.  For 500k on the 1050 (more
+particle memory) not tested.  Recommended command for a new run on the 1050:
+  python -m starsim.run --out runs\NAME --rad-cg64 on --rad-sums tree --compensated-drift on
+and for resuming a run: add --rad-cg64 on --rad-sums tree --compensated-drift on (all kept).

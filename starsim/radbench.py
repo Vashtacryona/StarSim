@@ -75,6 +75,8 @@ def main():
     print("warming up (compiling GPU code) ...", flush=True)
     H.radiation(dt_rad); ti.sync()
     levs = H.levels[H.k_thick:]
+    for l in levs:
+        l.ensure_cg()                     # the default solver's work arrays (made on first use)
     nl = len(levs)
     if kprof:
         ti.profiler.clear_kernel_profiler_info()

@@ -28,9 +28,14 @@ NEXT_STEPS.md under the same dates; the owner's requirements are in PRINCIPLES.m
   iteration.  Resume on/off tested on a checkpoint copy.
   Failures: at fhc_100k 40862 (second core, 20 levels) --rad-fp64 filled the 3 GB card and ran
   6x slower (paging), and --rad-cg64 ran out of GPU memory rebuilding the packed solver.
-* Status: opt-in.  --rad-cg64 (with --rad-sums tree) recommended on the 1050 below ~16 levels
-  and on rented GPUs (not measured there yet); not on the 1050 at 20 levels until memory is
-  freed (NEXT_STEPS lists which arrays).
+* Later the same night: the default solver's work arrays (diag, cg_r, cg_p, cg_Ap, cg_z per
+  level) are made on first use (Mesh.ensure_cg), so --fast-radiation runs no longer allocate them
+  (~100 MB at 20 levels).  t_radcmp: default solver unchanged.  Then --rad-cg64 fits the 1050 at
+  40862: bench 2772 -> 1047 ms per substep (peak 2703 MB), t_gpumode C 2 big steps PASS 2.69x
+  (rho_c same, T_c 23611 vs 23607 K).
+* Status: opt-in.  --rad-cg64 with --rad-sums tree recommended for new runs and resumes on the
+  1050 (tested at 100k through the second core) and on rented GPUs (not measured there yet).
+  --rad-fp64 is slower and needs far more memory: not recommended.
 
 ## 7 Dec 2026 - `--compensated-drift`: positions keep what float32 rounding drops (opt-in)
 

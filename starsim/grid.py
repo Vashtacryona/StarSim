@@ -145,8 +145,10 @@ class Mesh:
         # radiation: 64-bit, because the field spans many decades (hot core vs CMB)
         # and 32-bit conjugate gradients leave negative undershoots far from the core
         d = lambda: ti.field(RAD_FP, sh)
-        self.E, self.E0, self.Dc, self.diag, self.rhs = d(), d(), d(), d(), d()
-        self.cg_r, self.cg_p, self.cg_Ap, self.cg_x, self.cg_z = d(), d(), d(), d(), d()
+        self.E, self.E0, self.Dc, self.rhs, self.cg_x = d(), d(), d(), d(), d()
+        # the default solver's work arrays (diag, cg_r, cg_p, cg_Ap, cg_z) are made on first use by
+        # ensure_cg (8 Dec): with --fast-radiation they are never used (~100 MB at 20 levels)
+        self._cg_shape, self._cg_ok = sh, False
         self.kP, self.fleck, self.Tg4 = d(), d(), d()
         self.emis = d()                              # emission put into the solve this step [erg/cm^3]
         self.Eadd = f()                              # reflux energy from the child [erg/cm^3]
@@ -955,11 +957,22 @@ class Mesh:
         self.cgs[0] = rz
         self.cgs[1] = 0.0; self.cgs[2] = 0.0; self.cgs[3] = 0.0
 
+    def ensure_cg(self):
+        """make the default radiation solver's work arrays (diag, cg_r, cg_p, cg_Ap, cg_z) if they do
+        not exist yet.  Called before every use (Hierarchy._composite_solve without
+        --fast-radiation, fld_solve, radbench, tools); kernels that use them compile on first call,
+        after this, so nothing compiled ever sees them change."""
+        if not self._cg_ok:
+            self.diag, self.cg_r, self.cg_p, self.cg_Ap, self.cg_z = [ti.field(RAD_FP, self._cg_shape)
+                                                                      for _ in range(5)]
+            self._cg_ok = True
+
     def fld_solve(self, dt_s, tol=1e-6, maxit=1000, check=8):
         """Solve A E = rhs by preconditioned conjugate gradients, run entirely on
         the GPU (Jacobi or multigrid preconditioner); the CPU only looks at the
         residual every `check` iterations.  Finer levels take their boundary
         values from the parent's solution."""
+        self.ensure_cg()
         its = 0
         for k in range(self.newton + 1):
             its += self._fld_pass(dt_s, k, tol, maxit, check)

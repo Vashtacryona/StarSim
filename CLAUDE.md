@@ -282,9 +282,10 @@ Run from the project root; all take `STARSIM_ARCH=cuda` to use the GPU (default 
   with it.  NEXT_STEPS "--compensated-drift tested".
 * 8 Dec: the float32 radiation CG loses its convergence to round-off (4-8x too many iterations).
   `--rad-cg64 on` (opt-in; float64 CG vectors, float32 operator/fields; use with --rad-sums tree):
-  one solve 2.5x faster and more accurate, whole first-core run 1.92x (t_gpumode PASS).  Does not
-  fit the 1050 at 20 levels (out of memory); `--rad-fp64` (all radiation float64) is slower and
-  larger.  NEXT_STEPS "Speed: the radiation CG loses its convergence to float32 round-off".
+  one solve 2.5x faster and more accurate, whole run 1.92x (first core) / 2.69x (second core,
+  20 levels) on the 1050 (t_gpumode PASS).  Fits there since the default solver's unused arrays
+  are made on first use (Mesh.ensure_cg).  `--rad-fp64` (all radiation float64) is slower and
+  larger.  Recommended: `--rad-cg64 on --rad-sums tree --compensated-drift on`.  NEXT_STEPS "Speed: the radiation CG loses its convergence to float32 round-off".
 * Rotation (owner asked to keep this for later): be_500k_sph2 has none; real first
   cores rotate.  Problems and tests are listed in NEXT_STEPS "Rotation: to come back
   to" (SPH viscosity needs a Balsara switch; DSMC envelope viscosity; switch-on shear
