@@ -4,6 +4,21 @@ What changed, why, and how it was checked.  Newest first.  Status: **default** (
 every run), **opt-in** (needs a flag), **test only**.  Details and numbers are in
 NEXT_STEPS.md under the same dates; the owner's requirements are in PRINCIPLES.md.
 
+## 6-7 Dec 2026 - tools/cmp_runs.py: 100k vs 500k through both collapses (test only, analysis)
+
+* What: new tools/cmp_runs.py RUN1 RUN2 ...: from each log.txt, times from rho_c = 1e-13,
+  T_c / first-core M / R90 / level count at fixed rho_c, the Etot drift before and after the
+  20-level cap; from the snapshots, second-core profiles (rho, T, M(<r)) at the same delay
+  after rho_c passed 1e-3; plot runs/cmp_<runs>.png.  starsim/ unchanged.
+* Why: owner's step 1 after be_500k_5090 (500k, RTX 5090) reached the second core: does the
+  100k run (fhc_100k, same settings) give the same answers?
+* Check / result (NEXT_STEPS "Particle number: fhc_100k vs be_500k_5090"): T_c(rho_c), the
+  inner first core (< 0.6 AU), the start and length of the second collapse and the second core
+  (M(<0.01 AU) 3.3e-3 vs 3.4e-3 M_sun) agree; the outer first core (1-5 AU) does not: at 500k
+  21% less mass (1.25e-2 vs 1.58e-2 M_sun), R90 0.55 vs 1.5 AU, cooler at 1-2 AU.  Cause not
+  established.
+* Status: test only.
+
 ## 6 Dec 2026 - `--kick-sums tree`: kick energy ledger without float64 atomics (opt-in)
 
 * What: Mesh.kick_rung's per-particle body is now one function, `_kick_one`, returning the

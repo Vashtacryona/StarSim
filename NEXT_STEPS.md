@@ -1641,3 +1641,47 @@ it ("Jeans length 0.00345 AU < 4 cells ... raise --max-levels"; checkpoint writt
   need more particles in the core too (see "Second collapse in fhc_100k"), and at ~0.06 yr/h the
   sink proposal is the way to follow accretion.  Only the newest three checkpoints are kept, all
   in the second core now.
+
+## Particle number: fhc_100k vs be_500k_5090 (7 Dec, tools/cmp_runs.py, CPU)
+Same cloud (1 M_sun Bonnor-Ebert, 10 K) and the same settings (4 Dec defaults); only the
+particle number (100k vs 500k; particle mass 1.0e-5 vs 2.0e-6 M_sun) and the round-off-level GPU
+sum options differ.  Output: runs/cmp_fhc_100k_be_500k_5090.png/.txt; be_500k_5090/theory.png.
+Times are counted from rho_c = 1e-13 (the collapse starts from particle noise: 1e-13 is reached
+at 138,267 yr in 100k, 125,850 yr in 500k).
+* Agree (converged at 100k within a few %):
+  * T_c(rho_c) all the way: 1e-10: 234 vs 226 K; 1e-9: 578 vs 569; 1e-8: 1268 vs 1178 (7%, the
+    largest); 1e-7: 2166 vs 2159; 1e-2: 2.38e4 vs 2.30e4 K.  H2 and ionised fractions of the
+    densest particles follow equilibrium in both (500k: f2 0.071 vs 0.074, fi 0.030 vs 0.028).
+  * Time 1e-13 -> 1e-7 (first-core phase): 860 vs 822 yr; T_c = 2000 K at 856 vs 820 yr.
+  * Second collapse 1e-7 -> 1e-3: 1.8 vs 1.4 yr (fhc_100k's rho_c dips near 1e-7, so its start
+    is less sharp).
+  * Inner first core at rho_c ~4e-8 (snap 330 vs 250): M(<0.3 AU) 4.14e-3 vs 4.18e-3 M_sun,
+    M(<0.6 AU) 9.8e-3 vs 10.0e-3.
+  * Second core ~120 h after rho_c passed 1e-3 (snap 391 vs 297): density profiles overlap from
+    0.002 to 0.6 AU; M(<0.011 AU) 3.27e-3 vs 3.42e-3 M_sun, M(<0.3 AU) 9.4e-3 vs 9.6e-3; T(r)
+    the same inside 0.1 AU.  Peak density 8.7e-3 vs 1.4e-2 and M(<0.003 AU) 0.92e-3 vs 1.15e-3
+    differ: the centre spans a few finest cells (8.8e-4 AU) and ~1500 vs ~4600 particles.
+* Do NOT agree: the outer first core (1-5 AU).
+  * First-core mass (rho > 1e-12) at the second collapse: 1.58e-2 vs 1.25e-2 M_sun (-21%);
+    R90 1.5 vs 0.55 AU.  Already at rho_c 1e-9: 1.22e-2 vs 1.02e-2, R90 3.6 vs 2.3 AU.
+  * At rho_c ~4e-8: density at 1.5 AU 2.6e-11 vs 6.9e-12, at 2 AU 1.5e-11 vs 2.6e-12; T at 1 AU
+    743 vs 498 K, at 1.5 AU 487 vs 349 K; M(<10 AU) 1.67e-2 vs 1.29e-2.  So the 100k run holds
+    ~3.5e-3 M_sun more gas, hotter and denser, in its outer first core.
+  * The 500k run reaches each rho_c with one more refinement level (e.g. 1e-9: 13 vs 14 levels;
+    the level is added from the block-smoothed peak density, which depends on particle number).
+  * R90 is a threshold measure (gas above 1e-12) and exaggerates the difference; the mass
+    difference is real (M(<r) at 1-10 AU, not a threshold).
+* Cause not established.  Candidates (each testable): (1) SPH smoothing length 1.7x larger at
+  100k: the accretion shock at the first core's surface is smeared, more of the infall energy
+  stays as heat (hotter, puffier outer core); (2) radiative cooling of the outer layers less
+  resolved (fewer levels at the same rho_c, coarser radiation grid at 1-5 AU); (3) the DSMC /
+  kinetic-pressure switch-on at 1e-13 lies in this region and its cell-scale conduction and
+  velocity splitting depend on particles per cell.  A third particle number (250k or 1M) would
+  show whether 500k is converged; a 100k run with 500k's refinement history would separate (2).
+* Energy before the second collapse (1e-13 -> 1e-7): -2.8e35 (100k) and -1.6e35 erg per substep
+  (500k), both in the expected range.  After the 20-level cap both are untrustworthy (100k:
+  rises to +4e39; 500k: -2.3e41 .. -6.6e41).
+* Meaning for the science: central thermodynamics, the first-core lifetime, the second collapse
+  and the second core are robust at 100k; the first core's size and mass (and so everything
+  that depends on them later: the mass reservoir around the second core, the outer envelope's
+  temperature) are not yet converged.
