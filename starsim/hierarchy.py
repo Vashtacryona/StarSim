@@ -149,6 +149,7 @@ class Hierarchy:
         self.rad_mg = (1, 8, 0.8)
         self.rad_sums = "atomic"         # --rad-sums tree (opt-in, 6 Dec): CG sums without f64 atomics
         self.kick_sums = "atomic"        # --kick-sums tree (opt-in, 6 Dec): kick energy ledger without f64 atomics
+        self.compensated_drift = False   # --compensated-drift on (opt-in, 7 Dec): drift keeps what float32 rounding drops
         # launch/wait reductions (opt-in, 5 Dec): --lev-loops one deposit kernel for all levels;
         # --gpu-gravity FFTs and interpolation on the GPU without host copies (needs CuPy);
         # --few-reads one host read per CG check in the packed radiation solver

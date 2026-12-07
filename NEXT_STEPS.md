@@ -1754,3 +1754,41 @@ Fix options (opt-in, A/B from ckpt 46051 or fhc_100k 28838 with t_core/t_estage)
     moves 2^k times larger); (c) float64 positions or positions relative to the finest box.
 (a) is the smallest change.  Check first: the same table from a checkpoint (exact v, exact
 substep) instead of snapshots.
+
+## --compensated-drift tested (7 Dec night, GTX 1050)
+Implementation: Mesh.drift_c (grid.py) forms x + (v dt + xr) in float64, rounds to float32, keeps
+the dropped part in Gas.xr (new float32 vector per particle, saved in checkpoints; zero when off);
+escaping particles' energy goes to Gas.eesc (float64, made on first use) and is summed on the host
+only in substeps where a particle left - no float64 atomic (t_ptxscan COMPDRIFT=1: PASS; the
+original drift kernel had one and no longer appears in the list: 11 kernels left).
+* Rounding confirmed from checkpoints (exact v; substep from the log): position components that
+  do not move in one substep: fhc_100k ckpt 28838 26% (53% on a 4x finer rung), be_500k_5090 ckpt
+  19148 34% (63%), ckpt 46051 65% (81%).
+* tools/t_drift.py (1050, ckpt 28838, 64 substeps, no forces, vs a float64 reference): original:
+  median error 16 ulp, max 121 ulp, 26% (53%) of components never moved; compensated: max 0.50 ulp
+  (the float32 optimum), 0.4% (1.7%) never moved (those with |v dt| sub-ulp over all 64).  PASS.
+  So fast-math did not undo the float64 compensation.
+* t_gpumode C (OPTS=compensated_drift, 4 big steps, ckpt 28838): PASS, same rho_c 2.185e-8 and
+  T_c 1597.7 vs 1597.8; dEtot -2.05e38 (orig, 376 substeps) vs -6.1e37 (335 substeps); wall
+  630 vs 596 s.  This single pair over-states the effect (next item).
+* t_estage, 3 big steps each (ckpt 28838): dEtot -1.40e38 -> -1.29e38 erg (-8%); gravity error
+  (dEgrav + gravity work) -8.1e37 -> -7.2e37 (-12%), big step 2 alone -1.7e37 -> -5.5e36; the
+  other stages within their noise.  So in the first-core phase the rounding is a small part of
+  the slow Etot fall (the gravity error stays ~-5e37 erg/yr: the mesh force vs Egrav mismatch
+  found on 3-4 Dec remains the main term).
+* **Second-core phase (fhc_100k ckpt 40862, 20 levels, substeps ~100 s), t_estage 2 big steps
+  each: the energy error after the level cap is mostly this rounding.**
+  | | original | --compensated-drift on |
+  |---|---|---|
+  | dEtot, 2 big steps (0.0013 yr) | +5.67e40 erg | +3.82e38 erg (150x smaller) |
+  | gravity error (dEgrav + gravity work) | +5.71e40 | +6.71e38 (85x smaller) |
+  | other stages (sum) | -3.35e38 | -2.89e38 (unchanged) |
+  | rho_c after 2 big steps | 1.001e-2 | 1.049e-2 |
+  | wall | 1113 s, 205 substeps | 980 s, 176 substeps |
+  fhc_100k's +3.7e41 rise after the cap and be_500k_5090's swings (+1.3e41, -4.2e41) were put
+  down to the under-resolved second core (gravity 11% weak at its centre); this shows the main
+  cause was particles being kicked but not moved (92% of position components frozen per substep
+  there).  The weak central gravity is still real but was not the energy error.  The core
+  contracts somewhat faster with the fix (gas now moves): second-core results of fhc_100k and
+  be_500k_5090 (and the first-core outer structure, still to be checked) should be re-run with it.
+* Recommended for new runs and resumes (opt-in until the owner decides): --compensated-drift on.

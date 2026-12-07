@@ -4,6 +4,32 @@ What changed, why, and how it was checked.  Newest first.  Status: **default** (
 every run), **opt-in** (needs a flag), **test only**.  Details and numbers are in
 NEXT_STEPS.md under the same dates; the owner's requirements are in PRINCIPLES.md.
 
+## 7 Dec 2026 - `--compensated-drift`: positions keep what float32 rounding drops (opt-in)
+
+* What: particle positions are float32 in AU and every particle drifts every finest substep.
+  Near the core (~20 AU from the origin, float32 spacing ~2e-6 AU) a short substep's move
+  v dt is often below half that spacing and was rounded away.  New Mesh.drift_c: the new
+  position is formed in float64 as x + (v dt + xr), rounded to float32, and the dropped part is
+  kept in the new per-particle field Gas.xr (float32 vector, saved in checkpoints, zero when the
+  flag is off; split particles inherit it).  Escaping particles' energy is collected in
+  Gas.eesc and summed on the host only in substeps where one left, so the kernel has no
+  float64 atomic (the original drift had one).  `--compensated-drift on|off`, stored in
+  config.json, can be changed on resume.  Tools: t_drift.py (new), t_estage.py COMPDRIFT=1,
+  t_ptxscan.py COMPDRIFT=1, t_gpumode.py OPTS=compensated_drift.
+* Why: found 7 Dec while asking what drifting every particle every substep costs: 26-65% of
+  position components did not move in one substep in the first-core phase (checkpoints of
+  fhc_100k and be_500k_5090), 92% in the second-core phase - particles were kicked but not moved.
+* Check (GTX 1050; NEXT_STEPS "--compensated-drift tested"): t_drift (64 substeps, no forces,
+  vs a float64 reference): original max 121 ulp, compensated max 0.50 ulp - PASS.  t_ptxscan
+  COMPDRIFT=1: PASS, no float64 atomics (11 kernels with them left).  t_gpumode C, 4 big steps
+  from ckpt 28838: PASS (dEtot difference 2.8e-5 |Egrav|, same rho_c and T_c).  t_estage
+  first-core phase (28838, 3 big steps): dEtot -1.40e38 -> -1.29e38, gravity error -12%: small
+  there.  Second-core phase (40862, 2 big steps): dEtot +5.7e40 -> +3.8e38 erg, gravity error
+  +5.7e40 -> +6.7e38: the energy error after the 20-level cap was mostly this rounding, not
+  (as written on 5 Dec) the under-resolved central gravity.
+* Status: opt-in, recommended for new runs and resumes.  Results of the second-core phase
+  computed without it (fhc_100k, be_500k_5090) are affected.
+
 ## 6-7 Dec 2026 - tools/cmp_runs.py: 100k vs 500k through both collapses (test only, analysis)
 
 * What: new tools/cmp_runs.py RUN1 RUN2 ...: from each log.txt, times from rho_c = 1e-13,

@@ -1980,3 +1980,46 @@ class Mesh:
                     self.gas.m[p] = 0.0; self.gas.v[p] = ti.Vector([0., 0., 0.]); lost += 1
                     self.gas.w[p] = ti.Vector([0., 0., 0.]); self.gas.kp[p] = 0.0
         return lost
+
+    def drift_c(self, dt_yr):
+        """drift() with compensated rounding (--compensated-drift on, opt-in, 7 Dec).  Positions
+        are float32 in AU; near the core (~20 AU from the origin) their spacing is ~2e-6 AU, and a
+        short substep's move v dt is often below half of it, so x += v dt rounded to no move at all
+        (be_500k_5090: 30-65% of the position components each substep in the first-core phase).
+        Here the new position is formed in float64 as x + (v dt + xr), rounded to float32, and the
+        part rounding dropped is kept in xr for the next drift (float64 arithmetic rather than
+        Kahan's float32 trick, which fast-math may reorder away).  Particles leaving the root box:
+        removed and their energy booked in tally[5] as in drift(), but without a float64 atomic
+        (PRINCIPLES rule 8): each one's energy goes into Gas.eesc and the few non-zero entries are
+        summed on the host in the substeps where any particle left."""
+        g = self.gas
+        if g.eesc is None:
+            g.eesc = ti.field(ti.f64, g.n_max)          # created once, before _drift_c compiles
+        lost = self._drift_c(dt_yr)
+        if lost:
+            e = g.eesc.to_numpy()[:g.n[None]]
+            self.tally[5] += float(e.sum())
+            g.eesc.fill(0.0)
+        return lost
+
+    @ti.kernel
+    def _drift_c(self, dt_yr: ti.f32) -> ti.i32:
+        lost = 0
+        for p in range(self.gas.n[None]):
+            if self.gas.m[p] > 0:
+                x64 = ti.cast(self.gas.x[p], ti.f64) + (ti.cast(self.gas.v[p], ti.f64) * ti.cast(AU_YR_PER_KMS * dt_yr, ti.f64)
+                                                        + ti.cast(self.gas.xr[p], ti.f64))
+                xn = ti.cast(x64, ti.f32)
+                self.gas.xr[p] = ti.cast(x64 - ti.cast(xn, ti.f64), ti.f32)
+                self.gas.x[p] = xn
+                cc = self.cell_of(self.gas.x[p])
+                if not self.inside(cc):
+                    cc2 = ti.max(ti.min(cc, self.N - 1), 0)
+                    f2 = self.gas.f2[p]; fi = self.gas.fi[p]
+                    es = 0.5 * self.gas.v[p].dot(self.gas.v[p]) + 0.5 * self.gas.w[p].dot(self.gas.w[p]) + self.gas.e[p] +                         self.gas.eD * (1 - f2 - fi) + (self.gas.eD + self.gas.eI) * fi        # (km/s)^2
+                    ep = self.phi[cc2] * (AU / yr / KMS) ** 2
+                    self.gas.eesc[p] = ti.cast(self.gas.m[p], ti.f64) * ti.cast(es + ep, ti.f64) * (M_sun * KMS2 / 1e40)
+                    self.gas.m[p] = 0.0; self.gas.v[p] = ti.Vector([0., 0., 0.]); lost += 1
+                    self.gas.w[p] = ti.Vector([0., 0., 0.]); self.gas.kp[p] = 0.0
+                    self.gas.xr[p] = ti.Vector([0., 0., 0.])
+        return lost

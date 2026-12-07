@@ -141,6 +141,9 @@ Run from the project root; all take `STARSIM_ARCH=cuda` to use the GPU (default 
   TI_VISIBLE_DEVICE 0 = GTX 1050, 1 = AMD integrated GPU - **never test on the AMD GPU
   (owner, 6 Dec: it freezes the laptop)**.  starsim does not run on Vulkan
   yet (f64 atomic max, f64 log/exp/pow, cuFFT); NEXT_STEPS "Vulkan".
+* t_drift.py (7 Dec) - --compensated-drift kernel test: NSUB drifts from a checkpoint without
+  forces vs a float64 reference, error in float32 spacings (ulp); env DTS, NSUB.  t_estage.py,
+  t_ptxscan.py take COMPDRIFT=1.
 * Older: t_cond.py (heat conduction of a hot ball), t_kp3d.py, t_kpgrad.py, t_kpdiag.py,
   t_track.py, t_eleak.py, t_eops.py, proto_kp.py (1-D prototype).  Some point at run
   folders from the original sandbox (runs/be3, runs/kpgpu).
@@ -271,6 +274,11 @@ Run from the project root; all take `STARSIM_ARCH=cuda` to use the GPU (default 
   an earlier note calling it buggy was wrong - the default solver is itself only
   reproducible to ~0.4% at its tolerance 1e-3 (CHANGELOG 2 Dec evening).
   GPU memory with the list: ~2.4 of 3 GB.
+* 7 Dec: float32 positions lost most of each short substep's drift (26-65% of components frozen
+  per substep in the first core, 92% in the second core).  `--compensated-drift on` (opt-in) fixes
+  it (t_drift: 0.5 ulp); second-core energy error 150x smaller (t_estage at fhc_100k 40862), small
+  effect in the first-core phase.  Second-core results of fhc_100k / be_500k_5090 need re-running
+  with it.  NEXT_STEPS "--compensated-drift tested".
 * Rotation (owner asked to keep this for later): be_500k_sph2 has none; real first
   cores rotate.  Problems and tests are listed in NEXT_STEPS "Rotation: to come back
   to" (SPH viscosity needs a Balsara switch; DSMC envelope viscosity; switch-on shear

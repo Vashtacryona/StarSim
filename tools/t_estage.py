@@ -7,7 +7,8 @@
 # separately, as in t_core.py.  Each stage should book ~0, except the kicks (whose
 # pressure floors / interface terms go to kp_R) and the correction _kp_energy_fix
 # (which returns kp_R), which should cancel.
-#   env CKPT_RUN, CKPT_FILE, STARSIM_ARCH=cuda, SPH_NLIST=1, FASTRAD=1, RADRTOL, GRAV_SPLIT=1
+#   env CKPT_RUN, CKPT_FILE, STARSIM_ARCH=cuda, SPH_NLIST=1, FASTRAD=1, RADRTOL, GRAV_SPLIT=1,
+#   COMPDRIFT=1 (--compensated-drift on)
 #   python tools\t_estage.py NBIG
 import os as _o, sys as _s
 _s.path.insert(0, _o.path.dirname(_o.path.dirname(_o.path.abspath(__file__))))
@@ -93,6 +94,9 @@ def wrap(obj, name, label):
 for l in H.levels:
     wrap(l, 'kick_rung', 'kicks (gravity + pressure)')
 wrap(H.root, 'drift', 'drift (+ escapes)')
+H.compensated_drift = _o.environ.get('COMPDRIFT', '0') == '1'   # env COMPDRIFT=1: --compensated-drift on
+wrap(H.root, 'drift_c', 'drift (+ escapes)')
+print('compensated drift:', H.compensated_drift, flush=True)
 wrap(g, 'kp_switch', 'kinetic-pressure switch')
 wrap(g, 'kp_switch_fix', 'switch energy fix')
 wrap(g, 'collide_pairs', 'DSMC collisions')

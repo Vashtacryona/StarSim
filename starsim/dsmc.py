@@ -38,6 +38,10 @@ class Gas:
         self.n = ti.field(ti.i32, ())
         self.v = ti.Vector.field(3, ti.f32, n_max)
         self.x = ti.Vector.field(3, ti.f32, n_max)
+        # --compensated-drift (opt-in, 7 Dec): the part of each drift that float32 rounding of x
+        # dropped [AU]; added back at the next drift.  Zero (unused) when the flag is off.
+        self.xr = ti.Vector.field(3, ti.f32, n_max)
+        self.eesc = None                            # --compensated-drift: energy of particles leaving the box (f64, made on first use)
         self.e = ti.field(ti.f32, n_max)
         self.f2 = ti.field(ti.f32, n_max)
         self.fi = ti.field(ti.f32, n_max)
@@ -737,6 +741,7 @@ class Gas:
         x = self.x[p]
         self.m[p] = half; self.m[q] = half
         self.x[p] = x + d; self.x[q] = x - d
+        self.xr[q] = self.xr[p]                    # (--compensated-drift residual, sub-ulp)
         self.v[q] = v_new; self.e[q] = self.e[p]
         self.f2[q] = self.f2[p]; self.fi[q] = self.fi[p]
         self.rad[p] *= 0.5; self.rad[q] = self.rad[p]
@@ -976,7 +981,7 @@ class Gas:
                 bad += 1
         return bad
 
-    FIELDS = ("x", "v", "e", "f2", "fi", "m", "rad", "w", "kp")
+    FIELDS = ("x", "v", "e", "f2", "fi", "m", "rad", "w", "kp", "xr")
 
     def get_state(self):
         n = self.n[None]
@@ -986,7 +991,7 @@ class Gas:
         n = len(st["m"]); self.n[None] = n
         for k in self.FIELDS:
             if k not in st:                      # older checkpoints: no kinetic-pressure state
-                st = dict(st); st[k] = np.zeros((n, 3) if k == "w" else n, np.float32)
+                st = dict(st); st[k] = np.zeros((n, 3) if k in ("w", "xr") else n, np.float32)
             a = st[k].astype(np.float32)
             full = np.zeros((self.n_max,) + a.shape[1:], np.float32); full[:n] = a
             getattr(self, k).from_numpy(full)

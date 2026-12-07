@@ -13,7 +13,8 @@
 # PASS: none of the kernels of the packed radiation CG used by the run's options contains one
 # (with RADSUMS=tree: resid_precond_t, dot_pAp_t, update_t, rel_t, matvec, newdir).  The
 # whole list is the inventory of the other float64 atomic sums still in the code.
-# With KICKSUMS=tree also PASS only if kick_rung_t has none.
+# With KICKSUMS=tree also PASS only if kick_rung_t has none.  With COMPDRIFT=1 (--compensated-drift
+# on) also PASS only if the compensated drift kernel (_drift_c) was compiled and has none.
 import os as _o, sys as _s, re, glob, json, shutil, tempfile
 ROOT = _o.path.dirname(_o.path.dirname(_o.path.abspath(__file__)))
 _s.path.insert(0, ROOT)
@@ -24,6 +25,7 @@ run = _o.path.abspath(_o.environ.get('CKPT_RUN', _o.path.join(ROOT, 'runs/fhc_10
 ck = _o.path.abspath(_o.environ.get('CKPT_FILE') or _o.path.join(run, 'ckpt_00028838.npz'))
 RADSUMS = _o.environ.get('RADSUMS', 'tree')
 KICKSUMS = _o.environ.get('KICKSUMS', 'atomic')
+COMPDRIFT = _o.environ.get('COMPDRIFT') == '1'
 NBIG = int(_o.environ.get('NBIG', '1'))
 work = tempfile.mkdtemp(prefix='starsim_ptxscan_')
 _init = ti.init
@@ -49,6 +51,7 @@ H.fast_radiation = bool(cfg.get('fast_radiation', False))
 H.rad_fused = _o.environ.get('RADFUSED') == '1'
 H.rad_sums = RADSUMS
 H.kick_sums = KICKSUMS
+H.compensated_drift = COMPDRIFT
 kr = float(cfg.get('kp_rho', 0) or 0)
 if kr > 0:                               # as run.py main()
     H.kp_on = True; H.kp_rho_on = kr; H.kp_rho_off = kr / 3.0; H.kp_relax = float(cfg.get('kp_relax', 3.0))
@@ -66,6 +69,7 @@ ti.sync()
 cc = ti.lang.impl.get_cuda_compute_capability()
 pat = re.compile(r'\b(?:atom|red)(?:\.global|\.shared)?\.(?:add|max|min|exch)\.f64\b|\batom(?:\.global|\.shared)?\.cas\.b64\b')
 rows = {}
+seen = set()
 files = sorted(glob.glob('taichi_kernel_nvptx_*.ptx'))
 for f in files:
     txt = open(f, errors='replace').read()
@@ -75,6 +79,7 @@ for f in files:
     for blk in re.split(r'(?=\.entry\s)', txt)[1:]:
         name = re.match(r'\.entry\s+([A-Za-z0-9_]+)', blk).group(1)
         base = re.sub(r'_c\d+_\d+_kernel_\d+_\w+$', '', name)
+        seen.add(base)
         hits = sorted(set(m.group(0) for m in pat.finditer(blk)))
         if hits:
             rows.setdefault(base, set()).update(hits)
@@ -94,3 +99,8 @@ if KICKSUMS == 'tree':
     kb = [b for b in rows if b.startswith('kick_rung')]
     print(f"kick kernels (--kick-sums tree): "
           f"{'PASS - no float64 atomics' if not kb else 'FAIL - ' + ', '.join(kb)}")
+if COMPDRIFT:
+    dc = [b for b in seen if b.startswith('_drift_c') or 'drift_c' in b]
+    db = [b for b in rows if 'drift_c' in b]
+    print(f"compensated drift kernel (--compensated-drift on): "
+          f"{'FAIL - not compiled' if not dc else ('PASS - no float64 atomics (' + ', '.join(sorted(dc)) + ')') if not db else 'FAIL - ' + ', '.join(db)}")

@@ -278,7 +278,7 @@ class Simulation:
             h = (1 << rmin) - tau % (1 << rmin)
             H.grav_gather()                             # --grav-levels sum: summed acceleration
             H.kick_rungs(tau, unit)                     # opening half kicks
-            lost += H.root.drift(h * unit)
+            lost += (H.root.drift_c if H.compensated_drift else H.root.drift)(h * unit)
             tau += h; nsub += 1
             self.t = t0 + tau * unit
             pr.lap("kick+drift")
@@ -439,7 +439,7 @@ class Simulation:
         dt = H.timestep(self.cfg["cfl"], self.cfg["ff_frac"]); dts = dt * yr
         pr.lap("timestep")
         H.kick(0.5 * dt)
-        lost = H.root.drift(dt)
+        lost = (H.root.drift_c if H.compensated_drift else H.root.drift)(dt)
         pr.lap("kick+drift")
         H.deposit()
         pr.lap("deposit")
@@ -526,7 +526,7 @@ def default_config(a):
                 fast_radiation=a.fast_radiation != "off",
                 rad_fused=a.rad_fused == "on",
                 rad_precond=a.rad_precond or "jacobi", rad_sums=a.rad_sums or "atomic",
-                kick_sums=a.kick_sums or "atomic",
+                kick_sums=a.kick_sums or "atomic", compensated_drift=a.compensated_drift == "on",
                 lev_loops=a.lev_loops == "on", gpu_gravity=a.gpu_gravity == "on",
                 few_reads=a.few_reads == "on",
                 grav_split=a.grav_split or "cell", exact_rounding=a.exact_rounding == "on",
@@ -646,6 +646,12 @@ def main(argv=None):
                          "original): one atomic add per particle, fast on the GTX 1050, slow on RTX 3090/50xx. "
                          "tree: private sums per thread, then one block adds them, no atomics.  Same kicks, "
                          "same ledger up to round-off.  Kept by the run once set")
+    ap.add_argument("--compensated-drift", choices=["on", "off"], default=None,
+                    help="(opt-in, experimental, 7 Dec) positions are float32 in AU; near the core a short "
+                         "substep's move v dt is often below their rounding step, so it was lost (be_500k_5090: "
+                         "30-65%% of position components per substep in the first-core phase).  on: each drift "
+                         "keeps the part rounding dropped and adds it at the next one (one extra float32 vector "
+                         "per particle).  off (default): the original drift.  Kept by the run once set")
     ap.add_argument("--lev-loops", choices=["on", "off"], default=None,
                     help="(opt-in, experimental, 5 Dec) the per-level GPU loops of the deposit (mass, level "
                          "labels, statistics), the kicks and the collision locals in one kernel call for "
@@ -765,6 +771,7 @@ def main(argv=None):
         if a.rad_precond is not None: cfg["rad_precond"] = a.rad_precond
         if a.rad_sums is not None: cfg["rad_sums"] = a.rad_sums
         if a.kick_sums is not None: cfg["kick_sums"] = a.kick_sums
+        if a.compensated_drift is not None: cfg["compensated_drift"] = a.compensated_drift == "on"
         for _k in ("lev_loops", "gpu_gravity", "few_reads"):
             if getattr(a, _k) is not None: cfg[_k] = getattr(a, _k) == "on"
         if a.cfl is not None: cfg["cfl"] = a.cfl
@@ -816,6 +823,9 @@ def main(argv=None):
     sim.H.kick_sums = cfg.get("kick_sums", "atomic") or "atomic"
     if sim.H.kick_sums != "atomic":
         print(f"kick energy ledger summed without float64 atomics (--kick-sums {sim.H.kick_sums}, experimental)")
+    sim.H.compensated_drift = bool(cfg.get("compensated_drift", False))
+    if sim.H.compensated_drift:
+        print("drift keeps what float32 rounding of positions drops (--compensated-drift on, experimental)")
     for _k in ("lev_loops", "gpu_gravity", "few_reads"):
         setattr(sim.H, _k, bool(cfg.get(_k, False)))
     _on = [k.replace("_", "-") for k in ("lev_loops", "gpu_gravity", "few_reads") if getattr(sim.H, k)]
