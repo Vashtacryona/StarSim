@@ -1968,3 +1968,40 @@ apart).  Opt-in (--cell-scan tiled).  tools/t_cellscan.py, runs/fhc_100k_keep/t_
 * CLI: copy of ckpt 28838 resumed with --cell-scan tiled (+ the recommended flags) to step 28904:
   prints the setting, stores "cell_scan": "tiled" in config.json, same rho_c/T_c as above.
 * What is left in "collisions" (~32 ms): _count, _scatter, pairing and the collisions themselves.
+
+## --rad-lean: fewer memory passes per CG iteration (8 Dec, GTX 1050, fhc_100k ckpt 28838)
+radpack.py, opt-in, used only with float64 CG vectors + gathered interfaces (--rad-cg64 on or
+--rad-fp64 on, --rad-sums tree), Jacobi, not fused: matvec_dot_t computes Ap and p.Ap in one kernel
+(dot_pAp_t and its re-read of p and Ap dropped; the interface part of p.Ap summed per group, no
+atomics), update_t does not store z, newdir_lean forms r/diag itself, and the interface loops run
+over a fixed range (no one-thread task for a runtime bound).  Ap, p, x, r are computed exactly as
+before; only the p.Ap sum is added in another order.  tools/t_radlean.py,
+runs/fhc_100k_keep/t_radlean_28838.txt.
+* Stage 1 (tolerance 1e-6, 984 iterations): lean vs original E mean 3.5e-18, q identical: PASS.
+  Found on the way: with --rad-cg64 --rad-sums tree the packed solve is now **bit-reproducible**
+  (A2 = A, T2 = T bit for bit; the gathered interfaces removed the last atomic ordering).
+* Stage 2 (tolerance 1e-4, 544 iterations both): same error vs the multigrid 1e-6 reference
+  (E 1.4e-7, q 1.8e-5): PASS.  Per iteration 4.67 -> 4.33 ms (**-7%**), solve 2540 -> 2356 ms.
+  Less than the 10-20% estimated from bytes: the saved passes were the cheap ones (dot_pAp 0.35 ms,
+  z store); matvec and update stay.
+* t_ptxscan RADCG64=1 RADSUMS=tree KICKSUMS=tree COMPDRIFT=1 RADLEAN=1: PASS (matvec_dot_t,
+  newdir_lean no float64 atomics; the same 11 other kernels as before).
+* Whole run: not measured separately (the A/B below uses --rad-lean in all three runs, so it has
+  no lean-off arm); expected ~4% of a substep (7% of the ~64% radiation share).
+
+## Radiation tolerance A/B: 1e-3 vs 1e-4 in a run (8 Dec night, GTX 1050, fhc_100k ckpt 28838)
+Three resumes of fhc_100k ckpt 28838 to step ~32850 (~20 yr, rho_c 2.05e-8 -> ~4.2e-8, T_c 1570 ->
+~1865 K), all with --rad-cg64 on --rad-sums tree --kick-sums tree --compensated-drift on
+--cell-scan tiled --rad-lean on: runs/ab_rtol_a (1e-4), ab_rtol_c (1e-3), ab_rtol_b (1e-4, gives the
+run-to-run noise: runs are not bit-reproducible as a whole - DSMC/SPH ordering).  Compared along
+the density track with tools/cmp_rtol.py (T_c(rho_c), t(rho_c), common range 2.05e-8..4.14e-8).
+* Noise (b vs a): |d ln T_c| max 5.3e-3, rms 1.7e-3; time to reach a density max 1.0 yr.
+* 1e-3 vs mean of the two 1e-4 runs: d ln T_c max 6.2e-3, mean +1.0e-3, at the end +2.3e-4;
+  dt max 1.8 yr, at the end -0.04 yr.  Verdict (criterion max <= 2x noise): **inside the noise**.
+  At rho_c 4.14e-8: T_c 1855.5 / 1856.0 (1e-4) vs 1856.2 K (1e-3).
+* Etot change over the ~20 yr: -1.56e39 / -1.46e39 (1e-4) vs -1.41e39 erg (1e-3): no extra drift.
+* Speed (wall time of the log, includes output): 16.2 / 16.2 yr/h (1e-4) vs 20.4 yr/h (1e-3):
+  **1.26x**.  Console: 77.3 / 74.8 vs 59.3 min for ~3950 substeps.
+* Limits: ~20 yr of the first core only (no second collapse, no 20-level phase), one start state,
+  two noise runs.  The second collapse (higher T, radiation more important at the surface of the
+  second core) should get its own check before 1e-3 is trusted there.

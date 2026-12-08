@@ -148,6 +148,10 @@ Run from the project root; all take `STARSIM_ARCH=cuda` to use the GPU (default 
 * t_cellscan.py (8 Dec) - --cell-scan tiled vs the original collision-cell prefix sum: bit-for-bit
   equality at 12 sizes, speed, PTX without atomics (env STARSIM_ARCH, NREP, SCANT).  bench_gpu.py takes
   COMPDRIFT=1, CELLSCAN=tiled.
+* t_radlean.py (8 Dec) - --rad-lean vs the cg64 tree solver: 1e-6 round-off check, 1e-4 accuracy vs
+  a multigrid reference, speed per iteration.  bench_gpu.py / t_ptxscan.py take RADLEAN=1.
+* cmp_rtol.py REF REF2 TEST... (8 Dec) - compares runs (folders with console/log) along the density
+  track: T_c(rho_c), t(rho_c), Etot, yr/h; noise = REF vs REF2; verdict inside/outside the noise.
 * Older: t_cond.py (heat conduction of a hot ball), t_kp3d.py, t_kpgrad.py, t_kpdiag.py,
   t_track.py, t_eleak.py, t_eops.py, proto_kp.py (1-D prototype).  Some point at run
   folders from the original sandbox (runs/be3, runs/kpgpu).
@@ -293,6 +297,11 @@ Run from the project root; all take `STARSIM_ARCH=cuda` to use the GPU (default 
   collisions 11%).  `--cell-scan tiled` (opt-in): the collision-cell prefix sum 72-106 -> 8-11 ms,
   identical results (t_cellscan), whole run 8-10% faster (808 ms at 28838, 22.7 yr/h).  GPU only
   (slower on the CPU).  Recommended with the flags above.  NEXT_STEPS "--cell-scan tiled".  NEXT_STEPS "Speed: the radiation CG loses its convergence to float32 round-off".
+* 8 Dec (night): `--rad-lean on` (opt-in, needs --rad-cg64/--rad-fp64 + --rad-sums tree): 7% faster
+  per CG iteration, same results (t_radlean PASS).  Tolerance A/B (runs/ab_rtol_a/b/c, 20 yr from
+  28838): --rad-rtol 1e-3 is inside the 1e-4 run-to-run noise in T_c(rho_c) and timing, same Etot
+  drift, 1.26x faster - first-core phase only; not yet checked in the second collapse.
+  NEXT_STEPS "--rad-lean", "Radiation tolerance A/B".
 * Rotation (owner asked to keep this for later): be_500k_sph2 has none; real first
   cores rotate.  Problems and tests are listed in NEXT_STEPS "Rotation: to come back
   to" (SPH viscosity needs a Balsara switch; DSMC envelope viscosity; switch-on shear

@@ -527,7 +527,7 @@ def default_config(a):
                 rad_fused=a.rad_fused == "on",
                 rad_precond=a.rad_precond or "jacobi", rad_sums=a.rad_sums or "atomic",
                 kick_sums=a.kick_sums or "atomic", rad_cg64=a.rad_cg64 == "on", compensated_drift=a.compensated_drift == "on",
-                cell_scan=a.cell_scan or "blocks",
+                cell_scan=a.cell_scan or "blocks", rad_lean=a.rad_lean == "on",
                 lev_loops=a.lev_loops == "on", gpu_gravity=a.gpu_gravity == "on",
                 few_reads=a.few_reads == "on",
                 grav_split=a.grav_split or "cell", exact_rounding=a.exact_rounding == "on",
@@ -659,6 +659,11 @@ def main(argv=None):
                          "30-65%% of position components per substep in the first-core phase).  on: each drift "
                          "keeps the part rounding dropped and adds it at the next one (one extra float32 vector "
                          "per particle).  off (default): the original drift.  Kept by the run once set")
+    ap.add_argument("--rad-lean", choices=["on", "off"], default=None,
+                    help="(opt-in, experimental, 8 Dec) packed radiation CG with fewer memory passes per "
+                         "iteration: p.Ap summed inside the matvec, z not stored.  Only with float64 CG "
+                         "vectors and tree sums (--rad-cg64 on or --rad-fp64 on, --rad-sums tree), Jacobi, "
+                         "not --rad-fused; otherwise ignored.  Same solve up to round-off.  Kept by the run once set")
     ap.add_argument("--cell-scan", choices=["blocks", "tiled"], default=None,
                     help="(opt-in, experimental, 8 Dec) prefix sum over the DSMC collision cells (every "
                          "substep, all levels).  blocks (default, the original): one thread per 512 cells, "
@@ -792,6 +797,7 @@ def main(argv=None):
         if a.rad_cg64 is not None: cfg["rad_cg64"] = a.rad_cg64 == "on"
         if a.compensated_drift is not None: cfg["compensated_drift"] = a.compensated_drift == "on"
         if a.cell_scan is not None: cfg["cell_scan"] = a.cell_scan
+        if a.rad_lean is not None: cfg["rad_lean"] = a.rad_lean == "on"
         for _k in ("lev_loops", "gpu_gravity", "few_reads"):
             if getattr(a, _k) is not None: cfg[_k] = getattr(a, _k) == "on"
         if a.cfl is not None: cfg["cfl"] = a.cfl
@@ -851,6 +857,13 @@ def main(argv=None):
         print(f"kick energy ledger summed without float64 atomics (--kick-sums {sim.H.kick_sums}, experimental)")
     sim.H.compensated_drift = bool(cfg.get("compensated_drift", False))
     sim.gas.cell_scan = cfg.get("cell_scan", "blocks") or "blocks"
+    sim.H.rad_lean = bool(cfg.get("rad_lean", False))
+    if sim.H.rad_lean:
+        _lean_ok = (sim.H.rad_sums == "tree" and (sim.H.rad_cg64 or cfg.get("rad_fp64", False))
+                    and sim.H.rad_precond == "jacobi" and not sim.H.rad_fused)
+        print("radiation CG with fewer memory passes (--rad-lean on, experimental)" +
+              ("" if _lean_ok else ": NOT USED - needs --rad-cg64 on (or --rad-fp64 on), --rad-sums tree, "
+               "--rad-precond jacobi, --rad-fused off"))
     if sim.gas.cell_scan != "blocks":
         print(f"collision-cell prefix sum: {sim.gas.cell_scan} (--cell-scan, experimental)")
     if sim.H.compensated_drift:

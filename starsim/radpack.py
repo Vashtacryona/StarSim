@@ -24,12 +24,18 @@ class PackedSolver:
     TT, TU = 65536, 256                              # --rad-sums tree: threads of passes 1 and 2
 
     def __init__(self, N, L, fp, fused=False, precond="jacobi", mg_sweeps=1, mg_coarse=8, mg_omega=0.8,
-                 sums="atomic", vec_fp=None):
+                 sums="atomic", vec_fp=None, lean=False):
         """vec_fp: precision of the CG vectors x, r, z, p, Ap (default fp).  --rad-cg64 (opt-in,
         8 Dec): float64 vectors with float32 operator coefficients - the float32 CG loses its
         conjugacy to round-off (4x more iterations, NEXT_STEPS "Speed: the radiation CG ...");
         a symmetric operator stored in float32 is still exact, so the float64 recurrences keep
         CG's convergence at a fraction of --rad-fp64's memory.  Not with mg (asserted).
+        lean: --rad-lean on (opt-in, 8 Dec), used only where the interface terms are gathered
+        (gather_if) with the Jacobi preconditioner and without fused: p.Ap summed inside the
+        matvec (matvec_dot_t; dot_pAp_t and its re-reading of p and Ap dropped), z not stored by
+        update_t (newdir_lean forms r/diag itself), and the interface loops over a fixed range
+        (no one-thread task for a runtime bound).  Ap, p, x, r as without it; only the p.Ap
+        sum is added in another order (round-off).
         fused: CG with two kernels per iteration (opt-in, 5 Dec; see solve()).
         precond: "jacobi" (diagonal, the original) or "mg" (opt-in, 5 Dec: a multigrid
         V-cycle per level, see _mg_apply).
@@ -53,6 +59,8 @@ class PackedSolver:
         # original scatter (float32 atomics; tested 8 Dec: the gather makes the tree solve
         # bit-reproducible but each float32 iteration 5% slower on the 1050)
         self.gather_if = sums == "tree" and (fp == ti.f64 or self.vfp == ti.f64)
+        self.lean_req = bool(lean)
+        self.lean = bool(lean) and self.gather_if and precond == "jacobi" and not fused
         self.mg_sweeps, self.mg_coarse, self.mg_omega = int(mg_sweeps), int(mg_coarse), float(mg_omega)
         sh = (L, N, N, N)
         fb = ti.FieldsBuilder()
@@ -79,6 +87,10 @@ class PackedSolver:
             self.if_sc, self.if_sp = f(ti.i32, 0, (nif + 1,)), f(ti.i32, 0, (nif + 1,))
             self.nsc, self.nsp = ti.field(ti.i32), ti.field(ti.i32)
             fb.place(self.nsc, self.nsp)
+        self.NIFC = nif
+        if self.lean:
+            # per interface group: its part of p.Ap (fine-cell groups, coarse-cell groups)
+            self.ifs_c, self.ifs_p = f(ti.f64, 0, (nif,)), f(ti.f64, 0, (nif,))
         self.S = f(ti.f64, 0, (8,))                  # 0 rz, 1 pAp, 2 rz_new, 3 max rel. residual
         if sums == "tree":
             self.part = f(ti.f64, 0, (self.TT,))     # pass-1 partial sums (one per thread)
@@ -255,6 +267,75 @@ class PackedSolver:
                 q = self.if_op[e]
                 acc -= self.if_k[q] * (src[self.if_c[q]] - src[p4])
             dst[p4] = acc
+
+    @ti.kernel
+    def matvec_dot_t(self, nl: ti.i32):
+        """--rad-lean: Ap = A p as matvec_t (same arithmetic, same order per cell) and S[1] = p.Ap
+        in the same kernel (tree sum, no atomics): the volume part per cell in pass 1, the
+        interface part per group (p_c times the group's added terms, likewise for the coarse
+        cells) stored in ifs_c/ifs_p and added to the thread totals before _tree_finish"""
+        M = nl * self.N * self.N * self.N
+        nk = (M + self.TT - 1) // self.TT
+        for t in range(self.TT):
+            a = ti.cast(0.0, ti.f64)
+            for kk in range(nk):
+                i = t + kk * self.TT
+                if i < M:
+                    J4 = self._cell(i)
+                    v = self._mv_cell(self.p, J4)
+                    self.Ap[J4] = v
+                    a += ti.cast(self.p[J4], ti.f64) * ti.cast(v, ti.f64)
+            self.part[t] = a
+        for g in range(self.NIFC):                       # fixed range: no one-thread bound task
+            if g < self.nsc[None]:
+                q0 = self.if_sc[g]; q1 = self.if_sc[g + 1]
+                c4 = self.if_c[self.if_oc[q0]]
+                acc = self.Ap[c4]
+                d = ti.cast(0.0, ti.f64)
+                for e in range(q0, q1):
+                    q = self.if_oc[e]
+                    w = self.if_k[q] * (self.p[c4] - self.p[self.if_p[q]])
+                    acc += w
+                    d += ti.cast(w, ti.f64)
+                self.Ap[c4] = acc
+                self.ifs_c[g] = ti.cast(self.p[c4], ti.f64) * d
+        for g in range(self.NIFC):
+            if g < self.nsp[None]:
+                q0 = self.if_sp[g]; q1 = self.if_sp[g + 1]
+                p4 = self.if_p[self.if_op[q0]]
+                acc = self.Ap[p4]
+                d = ti.cast(0.0, ti.f64)
+                for e in range(q0, q1):
+                    q = self.if_op[e]
+                    w = self.if_k[q] * (self.p[self.if_c[q]] - self.p[p4])
+                    acc -= w
+                    d -= ti.cast(w, ti.f64)
+                self.Ap[p4] = acc
+                self.ifs_p[g] = ti.cast(self.p[p4], ti.f64) * d
+        for t in range(self.TT):
+            a = self.part[t]
+            g = t
+            while g < self.nsc[None]:
+                a += self.ifs_c[g]
+                g += self.TT
+            g = t
+            while g < self.nsp[None]:
+                a += self.ifs_p[g]
+                g += self.TT
+            self.part[t] = a
+        self._tree_finish(1, False)
+
+    @ti.kernel
+    def newdir_lean(self, nl: ti.i32):
+        """--rad-lean: newdir with z = r/diag formed here (update_t does not store it)"""
+        beta = ti.cast(0.0, ti.f64)
+        if self.S[0] > 0:
+            beta = self.S[2] / self.S[0]
+        for j, i0, i1, i2 in ti.ndrange(nl, self.N, self.N, self.N):
+            J4 = ti.Vector([j, i0, i1, i2])
+            z = self.r[J4] / self.diag[J4]
+            self.p[J4] = z + ti.cast(beta * ti.cast(self.p[J4], ti.f64), self.p.dtype)
+        self.S[0] = self.S[2]
 
     @ti.func
     def _mv_cell(self, src: ti.template(), J4):
@@ -463,7 +544,8 @@ class PackedSolver:
                     self.r[J4] = r
                     if prec == 1:
                         z = r / self.diag[J4]
-                        self.z[J4] = z
+                        if ti.static(not self.lean):        # --rad-lean: newdir_lean forms z itself
+                            self.z[J4] = z
                         a += ti.cast(r, ti.f64) * ti.cast(z, ti.f64)
             self.part[t] = a
         self._tree_finish(2, False)
@@ -904,6 +986,12 @@ class PackedSolver:
                         po, pn = pn, po
                         it += 1
                     self.newdir_f(po, nl)
+                elif self.lean:
+                    for _ in range(check):
+                        self.matvec_dot_t(nl)
+                        self.update_t(nl, 1)
+                        self.newdir_lean(nl)
+                        it += 1
                 else:
                     for _ in range(check):
                         self.matvec(self.p, self.Ap, nl)

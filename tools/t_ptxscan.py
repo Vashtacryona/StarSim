@@ -1,7 +1,7 @@
 # Which starsim GPU kernels use float64 atomics (test only; PRINCIPLES.md rule 8).
 #   python tools/t_ptxscan.py      env CKPT_RUN (default runs/fhc_100k_keep), CKPT_FILE (default
 #   ckpt_00028838.npz there), RADSUMS (atomic|tree, default tree), KICKSUMS (atomic|tree, default
-#   atomic; --kick-sums), RADFUSED=1, RADFP64=1 (--rad-fp64), RADCG64=1 (--rad-cg64), NBIG big steps
+#   atomic; --kick-sums), RADFUSED=1, RADFP64=1 (--rad-fp64), RADCG64=1 (--rad-cg64), RADLEAN=1 (--rad-lean), NBIG big steps
 #   (default 1); CUDA only; writes the PTX into a temporary folder, deleted afterwards
 # Every kernel a run compiles is compiled during one big step from the checkpoint (plus
 # deposit/locals/radiation set-up); Taichi writes the PTX of each.  Per kernel, the atomic
@@ -54,6 +54,7 @@ H.rad_fused = _o.environ.get('RADFUSED') == '1'
 H.rad_sums = RADSUMS
 H.kick_sums = KICKSUMS
 H.rad_cg64 = _o.environ.get('RADCG64') == '1'
+H.rad_lean = _o.environ.get('RADLEAN') == '1'                # --rad-lean on
 H.compensated_drift = COMPDRIFT
 kr = float(cfg.get('kp_rho', 0) or 0)
 if kr > 0:                               # as run.py main()
@@ -94,7 +95,7 @@ print(f"kernels with float64 atomics or 64-bit compare-and-swap: {len(rows)}")
 for b in sorted(rows):
     print(f"  {b:44s} {', '.join(sorted(rows[b]))}")
 cg = (['resid_precond_t', 'dot_pAp_t', 'update_t', 'rel_t'] if RADSUMS == 'tree'
-      else ['resid_precond', 'dot_pAp', 'update', 'rel']) + (['matvec_t', 'make_diag_t'] if RADSUMS == 'tree' and '1' in (_o.environ.get('RADFP64'), _o.environ.get('RADCG64')) else ['matvec_a']) + ['newdir']
+      else ['resid_precond', 'dot_pAp', 'update', 'rel']) + (['matvec_t', 'make_diag_t'] if RADSUMS == 'tree' and '1' in (_o.environ.get('RADFP64'), _o.environ.get('RADCG64')) else ['matvec_a']) + ['newdir'] + (['matvec_dot_t', 'newdir_lean'] if _o.environ.get('RADLEAN') == '1' else [])
 bad = [b for b in rows if b in cg]
 print(f"packed radiation CG kernels ({', '.join(cg)}): "
       f"{'PASS - no float64 atomics' if not bad else 'FAIL - ' + ', '.join(bad)}")

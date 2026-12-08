@@ -5,7 +5,7 @@
 #       STARSIM_ARCH (default cuda), KPROF=1 Taichi kernel profiler (GPU-busy fraction)
 #       RADFUSED=1, RADPREC=mg (packed radiation options, default: as config.json), MG=s,c,omega
 #       LEVLOOP=1, GPUGRAV=1, FEWREADS=1 (launch/wait reductions); ALLFAST=1 sets all four
-#       RADFP64=1 (--rad-fp64: float64 radiation), RADCG64=1 (--rad-cg64: float64 CG vectors), RADSUMS=tree|atomic (--rad-sums; default: as config.json), KICKSUMS=tree|atomic (--kick-sums), COMPDRIFT=1 (--compensated-drift on), CELLSCAN=tiled (--cell-scan)
+#       RADFP64=1 (--rad-fp64: float64 radiation), RADCG64=1 (--rad-cg64: float64 CG vectors), RADSUMS=tree|atomic (--rad-sums; default: as config.json), KICKSUMS=tree|atomic (--kick-sums), COMPDRIFT=1 (--compensated-drift on), CELLSCAN=tiled (--cell-scan), RADLEAN=1 (--rad-lean on)
 # 1. environment: GPU, driver, Taichi, CuPy FFT against numpy (must agree)
 # 2. fixed costs: launching an empty kernel, waiting for a number from the GPU
 # 3. from the checkpoint, set up like starsim/run.py (kinetic pressure, SPH list, packed
@@ -99,6 +99,7 @@ H.rad_cg64 = _o.environ.get('RADCG64', '1' if cfg.get('rad_cg64') else '0') == '
 H.kick_sums = _o.environ.get('KICKSUMS', cfg.get('kick_sums', 'atomic') or 'atomic')
 H.compensated_drift = _o.environ.get('COMPDRIFT', '1' if cfg.get('compensated_drift') else '0') == '1'
 g.cell_scan = _o.environ.get('CELLSCAN', cfg.get('cell_scan', 'blocks') or 'blocks')
+H.rad_lean = _o.environ.get('RADLEAN', '1' if cfg.get('rad_lean') else '0') == '1'
 _all = _o.environ.get('ALLFAST') == '1'
 if _all:
     H.rad_fused = True
@@ -119,7 +120,7 @@ if kr > 0:                                           # as run.py main()
 print(f"levels {len(H.levels)}, particles {g.n[None]}, finest cell {H.finest.dx:.3g} AU, "
       f"fast radiation {H.fast_radiation} (fused {H.rad_fused}, precond {H.rad_precond}, sums {H.rad_sums}, kick sums {H.kick_sums}, few reads {H.few_reads}), "
       f"lev-loops {H.lev_loops}, gpu-gravity {H.gpu_gravity}, SPH list {getattr(H, 'sph_nlist', False)}, "
-      f"stencil {g.grav_stencil}, rad-cg64 {H.rad_cg64}, compensated drift {H.compensated_drift}, cell scan {g.cell_scan}", flush=True)
+      f"stencil {g.grav_stencil}, rad-cg64 {H.rad_cg64}, compensated drift {H.compensated_drift}, cell scan {g.cell_scan}, rad-lean {H.rad_lean}", flush=True)
 
 _report = sim.prof.report                    # advance() prints and resets it every 50 substeps:
 sim.prof.report = lambda reset=True: ""      # keep the totals for the whole big step instead

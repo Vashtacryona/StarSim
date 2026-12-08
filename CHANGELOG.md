@@ -4,6 +4,32 @@ What changed, why, and how it was checked.  Newest first.  Status: **default** (
 every run), **opt-in** (needs a flag), **test only**.  Details and numbers are in
 NEXT_STEPS.md under the same dates; the owner's requirements are in PRINCIPLES.md.
 
+## 8 Dec 2026 - Radiation tolerance A/B, 1e-3 vs 1e-4 (test only, measurement); tools/cmp_rtol.py
+
+* What: three ~20 yr resumes of fhc_100k ckpt 28838 with all recommended flags + --rad-lean on:
+  1e-4, 1e-3, 1e-4 (runs/ab_rtol_a/c/b).  tools/cmp_rtol.py (new) compares runs along the density
+  track (T_c(rho_c), t(rho_c), Etot, yr/h) against the noise between two reference runs.
+* Why: --rad-rtol 1e-3 is faster; check whether it biases the core's thermal track.
+* Check: 1e-3 differs from the 1e-4 runs by d ln T_c max 6.2e-3 (noise 5.3e-3), +2.3e-4 at the end,
+  time to reach each density within the noise, same Etot drift: inside the noise.  1.26x faster
+  (20.4 vs 16.2 yr/h).  First-core phase only.
+* Status: 1e-3 acceptable in the first-core phase on this evidence; default stays 1e-4 until the
+  second collapse is checked (owner's decision).
+
+## 8 Dec 2026 - `--rad-lean`: fewer memory passes in the packed radiation CG (opt-in)
+
+* What: new `--rad-lean on|off` (packed solver; only with --rad-cg64 on or --rad-fp64 on, --rad-sums
+  tree, Jacobi, not --rad-fused - otherwise ignored with a message).  p.Ap summed inside the matvec
+  (new kernel matvec_dot_t, tree sum, no atomics), z not stored (newdir_lean), interface loops over a
+  fixed range.  Stored in config.json, can be changed on resume.  tools/t_radlean.py (new);
+  bench_gpu RADLEAN, t_ptxscan RADLEAN.
+* Why: the profile showed the CG limited by memory bandwidth (~150 bytes per cell per iteration).
+* Check (GTX 1050, ckpt 28838; NEXT_STEPS "--rad-lean"): t_radlean stage 1 (1e-6) differs from the
+  original by E 3.5e-18 (round-off of the p.Ap sum) PASS; stage 2 (1e-4) same error vs reference,
+  same 544 iterations, PASS; 4.67 -> 4.33 ms per iteration (-7%, less than estimated).  t_ptxscan
+  PASS.  Also found: --rad-cg64 with tree sums is bit-reproducible from one state.
+* Status: opt-in.  Ran without problems in all three A/B runs (separate whole-run speed not measured).
+
 ## 8 Dec 2026 - `--cell-scan tiled`: faster prefix sum over the collision cells (opt-in)
 
 * What: new `--cell-scan blocks|tiled` (default blocks, the original).  tiled: the prefix sum of
