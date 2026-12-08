@@ -300,7 +300,9 @@ Run from the project root; all take `STARSIM_ARCH=cuda` to use the GPU (default 
 * 8 Dec (night): `--rad-lean on` (opt-in, needs --rad-cg64/--rad-fp64 + --rad-sums tree): 7% faster
   per CG iteration, same results (t_radlean PASS).  Tolerance A/B (runs/ab_rtol_a/b/c, 20 yr from
   28838): --rad-rtol 1e-3 is inside the 1e-4 run-to-run noise in T_c(rho_c) and timing, same Etot
-  drift, 1.26x faster - first-core phase only; not yet checked in the second collapse.
+  drift, 1.26x faster - first-core phase.  Second core (runs/ab2_rtol_*, from 40862): borderline
+  (~1% T_c differences, 2.2x the noise on one measure, inside on another), only 1.10x faster ->
+  keep 1e-4 there.
   NEXT_STEPS "--rad-lean", "Radiation tolerance A/B".
 * Rotation (owner asked to keep this for later): be_500k_sph2 has none; real first
   cores rotate.  Problems and tests are listed in NEXT_STEPS "Rotation: to come back

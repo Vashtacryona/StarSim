@@ -13,8 +13,10 @@ NEXT_STEPS.md under the same dates; the owner's requirements are in PRINCIPLES.m
 * Check: 1e-3 differs from the 1e-4 runs by d ln T_c max 6.2e-3 (noise 5.3e-3), +2.3e-4 at the end,
   time to reach each density within the noise, same Etot drift: inside the noise.  1.26x faster
   (20.4 vs 16.2 yr/h).  First-core phase only.
-* Status: 1e-3 acceptable in the first-core phase on this evidence; default stays 1e-4 until the
-  second collapse is checked (owner's decision).
+* Second core (ckpt 40862, runs/ab2_rtol_a/c/b): 1e-3 borderline (max d ln T_c 2.0e-2 vs noise
+  9.1e-3 on 200 points, inside on a 60-point grid; log too coarse to decide), same Etot, only 1.10x
+  faster.
+* Status: 1e-3 acceptable in the first-core phase; keep 1e-4 (the default) in the second core.
 
 ## 8 Dec 2026 - `--rad-lean`: fewer memory passes in the packed radiation CG (opt-in)
 

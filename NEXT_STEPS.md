@@ -2005,3 +2005,21 @@ the density track with tools/cmp_rtol.py (T_c(rho_c), t(rho_c), common range 2.0
 * Limits: ~20 yr of the first core only (no second collapse, no 20-level phase), one start state,
   two noise runs.  The second collapse (higher T, radiation more important at the surface of the
   second core) should get its own check before 1e-3 is trusted there.
+
+### Same A/B in the second core (8 Dec afternoon, fhc_100k ckpt 40862, 20 levels)
+runs/ab2_rtol_a (1e-4), ab2_rtol_c (1e-3), ab2_rtol_b (1e-4), same flags incl. --rad-lean on,
+~2900 substeps each (~50 min, 0.02 yr; rho_c 9.9e-3 -> 1.33e-2, T_c 23140 -> ~25950 K).
+* All three identical (to 1e-4 in ln T_c) up to rho_c 1.11e-2, then they separate.
+* tools/cmp_rtol.py (200 points): noise (b vs a) |d ln T_c| max 9.1e-3, rms 4.7e-3; 1e-3 vs their
+  mean max 1.97e-2 (mean +2.2e-3, at the end -2.1e-3): **outside the noise, 2.2x**.  On a coarser
+  60-point grid the 1e-3 deviation is max 8.4e-3 vs noise 1.06e-2 (inside).  The log has only
+  ~25 lines per run and T_c moves in steps between them, so the max is set by sampling; honest
+  reading: **borderline** - differences ~1% either way, no systematic sign, end values
+  25898 / 25959 (1e-4) vs 25873 K (1e-3).
+* Etot change: -1.77e40 / -2.10e40 (1e-4) vs -1.78e40 erg (1e-3): inside the noise.  (The large
+  fall in 0.02 yr is the known second-core energy error, the same in all three.)
+* Speed: 63.5 / 63.0 vs 69.7 substeps per minute: **1.10x** (radiation is a smaller share at 20
+  levels than the gain in the first core suggests).
+* Conclusion: in the second core 1e-3 gains only 10% and is borderline on T_c -> keep 1e-4 there.
+  1e-3 remains acceptable in the first-core phase (1.26x, inside the noise).  A better test would log
+  T_c more often (the log interval, not the physics, limits this comparison).
