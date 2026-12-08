@@ -25,6 +25,8 @@ from .constants import k_B, m_H, D_H2, chi_H, X_DEF, Y_DEF, G, M_sun, AU
 
 KMS2 = 1e10                      # erg/g per (km/s)^2
 SCAN_B = 512                     # cells per block in the prefix sum
+SCAN_T = 4                       # --cell-scan tiled: cells per thread (GTX 1050: 4 fastest of 2/4/8/16/32)
+SCAN_TOP = 4096                  # --cell-scan tiled: the top level is scanned by one thread
 NN_MAX = 512                     # near-neighbour pairing sorts cells up to this many particles
 NMAX_COLL = 3                    # collisions beyond this per pair per step are redundant
 
@@ -99,6 +101,8 @@ class Gas:
         self.s_lev = ti.field(ti.i32, 64)
         self.dt_lev = ti.field(ti.f32, 64)
         self.ncell_cap = 0
+        self.cell_scan = "blocks"                   # --cell-scan tiled (opt-in, 8 Dec)
+        self.scan_aux = None
         self._step_seed = 1
         self.X, self.Y = X, Y
         self.sigma = sigma                          # collision cross-section [cm^2]
@@ -553,6 +557,105 @@ class Gas:
                     acc += self.counts[c]
                     self.starts[c] = acc
 
+    # --cell-scan tiled (opt-in, 8 Dec): the same inclusive prefix sum of counts into starts
+    # (integers, so bit for bit the same), with memory access a GPU can combine.  _scan_blocks
+    # gives each thread SCAN_B = 512 consecutive cells, so neighbouring threads read 2 KB apart
+    # (60-88 ms per substep on the GTX 1050 at 20-29M cells, NEXT_STEPS "Profile with the
+    # recommended flags").  Here each thread owns a tile of SCAN_T = 4 cells (neighbouring
+    # threads, neighbouring tiles), tile sums go up a tree of levels (each 4x shorter, kept in
+    # scan_aux) until <= SCAN_TOP remain, one thread scans that, and the exclusive offsets come
+    # back down.  Integer adds only, no atomics.
+    def _scan_levels(self, ncells):
+        """offsets and lengths of the tile-sum levels in scan_aux for ncells cells"""
+        lv = []
+        n, off = ncells, 0
+        while True:
+            n = (n + SCAN_T - 1) // SCAN_T
+            lv.append((off, n))
+            off += n
+            if n <= SCAN_TOP:
+                return lv, off
+
+    def _ensure_scan_aux(self):
+        if self.scan_aux is None:
+            _, size = self._scan_levels(max(self.ncell_cap, 1))
+            self.scan_aux = ti.field(ti.i32, size + 1)
+
+    @ti.kernel
+    def _tile_up0(self, n0: ti.i32):
+        n1 = (n0 + SCAN_T - 1) // SCAN_T
+        for t in range(n1):
+            acc = 0
+            for j in range(SCAN_T):
+                c = t * SCAN_T + j
+                if c < n0:
+                    acc += self.counts[c]
+            self.scan_aux[t] = acc
+
+    @ti.kernel
+    def _tile_up(self, oi: ti.i32, n: ti.i32, oo: ti.i32):
+        m = (n + SCAN_T - 1) // SCAN_T
+        for t in range(m):
+            acc = 0
+            for j in range(SCAN_T):
+                c = t * SCAN_T + j
+                if c < n:
+                    acc += self.scan_aux[oi + c]
+            self.scan_aux[oo + t] = acc
+
+    @ti.kernel
+    def _tile_top(self, o: ti.i32, n: ti.i32):
+        ti.loop_config(serialize=True)
+        for b in range(1):                       # exclusive scan of the top level, one thread
+            run = 0
+            for c in range(n):
+                v = self.scan_aux[o + c]
+                self.scan_aux[o + c] = run
+                run += v
+
+    @ti.kernel
+    def _tile_down(self, oi: ti.i32, n: ti.i32, op: ti.i32):
+        """level at oi (n tile sums) -> exclusive prefixes, from the parent's (at op)"""
+        m = (n + SCAN_T - 1) // SCAN_T
+        for t in range(m):
+            acc = self.scan_aux[op + t]
+            for j in range(SCAN_T):
+                c = t * SCAN_T + j
+                if c < n:
+                    v = self.scan_aux[oi + c]
+                    self.scan_aux[oi + c] = acc
+                    acc += v
+
+    @ti.kernel
+    def _tile_down0(self, n0: ti.i32):
+        """inclusive prefix sums of counts into starts (as _scan_blocks)"""
+        n1 = (n0 + SCAN_T - 1) // SCAN_T
+        for t in range(n1):
+            acc = self.scan_aux[t]
+            for j in range(SCAN_T):
+                c = t * SCAN_T + j
+                if c < n0:
+                    acc += self.counts[c]
+                    self.starts[c] = acc
+
+    def _scan_tiled(self, ncells):
+        self._ensure_scan_aux()
+        lv, _ = self._scan_levels(ncells)
+        self._tile_up0(ncells)
+        for k in range(1, len(lv)):
+            self._tile_up(lv[k - 1][0], lv[k - 1][1], lv[k][0])
+        self._tile_top(lv[-1][0], lv[-1][1])
+        for k in range(len(lv) - 2, -1, -1):
+            self._tile_down(lv[k][0], lv[k][1], lv[k + 1][0])
+        self._tile_down0(ncells)
+
+    def scan_cells(self, ncells):
+        """inclusive prefix sum counts -> starts, by the method chosen with --cell-scan"""
+        if self.cell_scan == "tiled":
+            self._scan_tiled(ncells)
+        else:
+            self._scan_blocks(ncells)
+
     @ti.kernel
     def _scatter(self, ncells: ti.i32):
         for c in range(ncells):                       # inclusive -> exclusive
@@ -643,7 +746,7 @@ class Gas:
         nn (default: self.nn_pair) near neighbours inside the cell (subk set too)."""
         self._ensure_cells(ncells)
         self._count(ncells)
-        self._scan_blocks(ncells)
+        self.scan_cells(ncells)
         self._scatter(ncells)
         self._step_seed += 1
         rng = np.random.default_rng(self._step_seed)

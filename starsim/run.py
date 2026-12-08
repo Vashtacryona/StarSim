@@ -527,6 +527,7 @@ def default_config(a):
                 rad_fused=a.rad_fused == "on",
                 rad_precond=a.rad_precond or "jacobi", rad_sums=a.rad_sums or "atomic",
                 kick_sums=a.kick_sums or "atomic", rad_cg64=a.rad_cg64 == "on", compensated_drift=a.compensated_drift == "on",
+                cell_scan=a.cell_scan or "blocks",
                 lev_loops=a.lev_loops == "on", gpu_gravity=a.gpu_gravity == "on",
                 few_reads=a.few_reads == "on",
                 grav_split=a.grav_split or "cell", exact_rounding=a.exact_rounding == "on",
@@ -658,6 +659,12 @@ def main(argv=None):
                          "30-65%% of position components per substep in the first-core phase).  on: each drift "
                          "keeps the part rounding dropped and adds it at the next one (one extra float32 vector "
                          "per particle).  off (default): the original drift.  Kept by the run once set")
+    ap.add_argument("--cell-scan", choices=["blocks", "tiled"], default=None,
+                    help="(opt-in, experimental, 8 Dec) prefix sum over the DSMC collision cells (every "
+                         "substep, all levels).  blocks (default, the original): one thread per 512 cells, "
+                         "60-88 ms per substep on the GTX 1050.  tiled: 4 cells per thread in a tree of "
+                         "levels, memory access the GPU can combine.  Integer sums: the same result bit for "
+                         "bit.  Kept by the run once set")
     ap.add_argument("--lev-loops", choices=["on", "off"], default=None,
                     help="(opt-in, experimental, 5 Dec) the per-level GPU loops of the deposit (mass, level "
                          "labels, statistics), the kicks and the collision locals in one kernel call for "
@@ -784,6 +791,7 @@ def main(argv=None):
         if a.kick_sums is not None: cfg["kick_sums"] = a.kick_sums
         if a.rad_cg64 is not None: cfg["rad_cg64"] = a.rad_cg64 == "on"
         if a.compensated_drift is not None: cfg["compensated_drift"] = a.compensated_drift == "on"
+        if a.cell_scan is not None: cfg["cell_scan"] = a.cell_scan
         for _k in ("lev_loops", "gpu_gravity", "few_reads"):
             if getattr(a, _k) is not None: cfg[_k] = getattr(a, _k) == "on"
         if a.cfl is not None: cfg["cfl"] = a.cfl
@@ -842,6 +850,9 @@ def main(argv=None):
     if sim.H.kick_sums != "atomic":
         print(f"kick energy ledger summed without float64 atomics (--kick-sums {sim.H.kick_sums}, experimental)")
     sim.H.compensated_drift = bool(cfg.get("compensated_drift", False))
+    sim.gas.cell_scan = cfg.get("cell_scan", "blocks") or "blocks"
+    if sim.gas.cell_scan != "blocks":
+        print(f"collision-cell prefix sum: {sim.gas.cell_scan} (--cell-scan, experimental)")
     if sim.H.compensated_drift:
         print("drift keeps what float32 rounding of positions drops (--compensated-drift on, experimental)")
     if cfg.get("rad_fp64", False):

@@ -145,6 +145,9 @@ Run from the project root; all take `STARSIM_ARCH=cuda` to use the GPU (default 
 * t_drift.py (7 Dec) - --compensated-drift kernel test: NSUB drifts from a checkpoint without
   forces vs a float64 reference, error in float32 spacings (ulp); env DTS, NSUB.  t_estage.py,
   t_ptxscan.py take COMPDRIFT=1.
+* t_cellscan.py (8 Dec) - --cell-scan tiled vs the original collision-cell prefix sum: bit-for-bit
+  equality at 12 sizes, speed, PTX without atomics (env STARSIM_ARCH, NREP, SCANT).  bench_gpu.py takes
+  COMPDRIFT=1, CELLSCAN=tiled.
 * Older: t_cond.py (heat conduction of a hot ball), t_kp3d.py, t_kpgrad.py, t_kpdiag.py,
   t_track.py, t_eleak.py, t_eops.py, proto_kp.py (1-D prototype).  Some point at run
   folders from the original sandbox (runs/be3, runs/kpgpu).
@@ -285,7 +288,11 @@ Run from the project root; all take `STARSIM_ARCH=cuda` to use the GPU (default 
   one solve 2.5x faster and more accurate, whole run 1.92x (first core) / 2.69x (second core,
   20 levels) on the 1050 (t_gpumode PASS).  Fits there since the default solver's unused arrays
   are made on first use (Mesh.ensure_cg).  `--rad-fp64` (all radiation float64) is slower and
-  larger.  Recommended: `--rad-cg64 on --rad-sums tree --compensated-drift on`.  NEXT_STEPS "Speed: the radiation CG loses its convergence to float32 round-off".
+  larger.  Recommended: `--rad-cg64 on --rad-sums tree --compensated-drift on`.
+* 8 Dec (later): profile with those flags (28838: 893 ms per substep, radiation 64%, SPH 15%,
+  collisions 11%).  `--cell-scan tiled` (opt-in): the collision-cell prefix sum 72-106 -> 8-11 ms,
+  identical results (t_cellscan), whole run 8-10% faster (808 ms at 28838, 22.7 yr/h).  GPU only
+  (slower on the CPU).  Recommended with the flags above.  NEXT_STEPS "--cell-scan tiled".  NEXT_STEPS "Speed: the radiation CG loses its convergence to float32 round-off".
 * Rotation (owner asked to keep this for later): be_500k_sph2 has none; real first
   cores rotate.  Problems and tests are listed in NEXT_STEPS "Rotation: to come back
   to" (SPH viscosity needs a Balsara switch; DSMC envelope viscosity; switch-on shear

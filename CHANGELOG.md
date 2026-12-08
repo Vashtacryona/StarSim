@@ -4,6 +4,35 @@ What changed, why, and how it was checked.  Newest first.  Status: **default** (
 every run), **opt-in** (needs a flag), **test only**.  Details and numbers are in
 NEXT_STEPS.md under the same dates; the owner's requirements are in PRINCIPLES.md.
 
+## 8 Dec 2026 - `--cell-scan tiled`: faster prefix sum over the collision cells (opt-in)
+
+* What: new `--cell-scan blocks|tiled` (default blocks, the original).  tiled: the prefix sum of
+  the DSMC collision-cell counts (dsmc.py, before pairing, every substep) done in a tree of tile
+  levels, 4 cells per thread, integer adds only, no atomics (Gas.scan_cells, _tile_* kernels; the
+  small tile-sum array is made on first use).  Stored in config.json, can be changed on resume.
+  tools/t_cellscan.py (new); bench_gpu.py env CELLSCAN.
+* Why: the profile with the recommended flags showed the original scan as one kernel of 60-88 ms
+  per substep (7-8%): each thread scanned 512 consecutive cells, so neighbouring threads read
+  2 KB apart.
+* Check (GTX 1050; NEXT_STEPS "--cell-scan tiled"): t_cellscan A: the same starts as the original
+  and numpy, bit for bit, at 12 sizes up to 28.9M cells (cuda and cpu) PASS; B: 72.5 -> 7.8 ms
+  (14 levels), 105.8 -> 10.9 ms (20 levels); C: no atomics in the new kernels PASS.  Whole run
+  (bench_gpu, recommended flags): 893 -> 808 ms per substep at 28838, 1113 -> 1020 at 40862.
+  CLI resume check on a checkpoint copy.  On the CPU the tiled scan is slower (22 vs 12 ms).
+* Status: opt-in; recommended on GPUs (results identical by construction and test).
+
+## 8 Dec 2026 - bench_gpu.py COMPDRIFT=1; profile with the recommended flags (test only)
+
+* What: tools/bench_gpu.py takes env COMPDRIFT=1 (--compensated-drift on) and prints the rad-cg64
+  and compensated-drift settings.  starsim/ unchanged.
+* Why: profile the recommended setup (--rad-cg64 on --rad-sums tree --kick-sums tree
+  --compensated-drift on) to choose the next speed-up.
+* Check: fhc_100k 28838: 893 ms per substep, 20.5 yr/h (radiation 64%, SPH 15%, collisions
+  11%); 40862: 1113 ms, 0.029 yr/h (radiation 62%).  Found: the DSMC collision-cell prefix scan
+  (_scan_blocks) takes 60-88 ms per substep in one uncoalesced kernel.  NEXT_STEPS "Profile
+  with the recommended flags".
+* Status: test only.
+
 ## 8 Dec 2026 - `--rad-cg64` (float64 CG vectors) and `--rad-fp64` made usable (opt-in)
 
 * What: (1) new `--rad-cg64 on|off` (packed radiation solver): the CG vectors x, r, z, p, Ap in

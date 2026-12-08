@@ -1901,3 +1901,70 @@ So --rad-cg64 now fits the 1050 through the second core at 100k.  For 500k on th
 particle memory) not tested.  Recommended command for a new run on the 1050:
   python -m starsim.run --out runs\NAME --rad-cg64 on --rad-sums tree --compensated-drift on
 and for resuming a run: add --rad-cg64 on --rad-sums tree --compensated-drift on (all kept).
+
+## Profile with the recommended flags (8 Dec, GTX 1050, tools/bench_gpu.py)
+--rad-cg64 on --rad-sums tree --kick-sums tree --compensated-drift on (bench env RADCG64=1
+RADSUMS=tree KICKSUMS=tree COMPDRIFT=1), fhc_100k_keep checkpoints, 100k particles.  Files
+runs/fhc_100k_keep/bench_1050_{28838,40862}_rec_kprof{0,1}.txt.
+
+| | 28838 first core (14 levels) | 40862 second core (20 levels) |
+|---|---|---|
+| ms per substep (profiler off) | 893 (2 big steps; was 1152-1180 on 5 Dec) | 1113 (was 2772 float32, 1047 cg64 alone) |
+| simulated yr per hour | 20.5 | 0.029 |
+| radiation | 501-695 ms (61-68%), 104-148 CG iterations per substep | 684 ms (62%), 70 iterations |
+| kinetic pressure (SPH) | 130 (15%) | 173 (16%) |
+| collisions | 100 (11%) | 142 (13%) |
+| gravity / heating / deposit / rest | 41 / 19 / 18 / ~15 | 44 / 24 / 22 / ~20 |
+| GPU busy (profiler on) | 65%; 2400-3100 launches per substep | 71%; 2050 launches |
+
+Biggest single GPU tasks (ms per substep, profiler on, 28838 step 1 / 40862):
+update_t 137 / 184, matvec_t 127+38 / 172+55, newdir 54 / 72, dot_pAp 37 / 48 (all once per CG
+iteration); _nl_build 80 / 119 (SPH list, once); **_scan_blocks pass 3 60 / 88 (DSMC collision
+cells, once)**.
+* Radiation CG: ~3.8 ms of GPU work per iteration at 28838 against ~4.8 ms of wall time, so
+  ~1 ms per iteration (~20%) is launch/wait (12 tasks per iteration, half of them one-thread
+  "serial" tasks).  The GPU part is memory-bandwidth bound: bytes per cell per iteration
+  ~60 (update: reads x, r, p, Ap in f64 + diag, writes x, r, z) + ~48 (matvec) + 24 (newdir)
+  + 16 (dot_pAp) ~ 150 B; the 1050 has 112 GB/s.  The float64 vectors make an iteration ~1.6x
+  dearer than float32 (2.9 ms) but there are 4-8x fewer.  Ways to fewer bytes (not done):
+  fold the p.Ap sum into matvec (saves re-reading p, Ap: ~10%, one kernel less), do not store
+  z (compute r/diag in newdir), fuse newdir into the next matvec (--rad-fused did that for
+  float32: ~1% on the 1050).  Estimate together 10-20% of radiation, 7-13% overall.
+  Fewer iterations: radiation tolerance 1e-3 (open question since 2 Dec, needs a long A/B).
+* **DSMC prefix scan (dsmc.py _scan_blocks)**: one kernel of 60-88 ms per substep, 7-8% of the
+  whole substep and ~60% of "collisions".  It scans len(levels) x M^3 cells (M = 113: 20M cells
+  at 14 levels, 29M at 20) with one thread per block of SCAN_B = 512 consecutive cells, so
+  neighbouring threads read addresses 2 KB apart (uncoalesced).  A coalesced scan (e.g. Taichi's
+  PrefixSumExecutor, int32, no atomics on floats, or a block layout where a warp reads
+  consecutive cells) should take ~2-5 ms: ~6-9% faster overall, same pairs (exact; checkable
+  bit for bit against the current pairing).  Not done.
+* SPH: _nl_build 80-119 ms (62-69% of kinetic pressure); known cause: poorly chosen search
+  level for ~12k particles (NEXT_STEPS "Speed at ckpt 31371").  Possible ~5% overall.
+* So on the 1050 at 100k nothing left is larger than ~10% except the radiation iteration count.
+  The second-core phase stays at ~0.03 yr/h because of its ~1e-5 yr substeps: only a sink
+  (proposal of 5 Dec) changes that by orders of magnitude.
+
+## --cell-scan tiled: the collision-cell prefix sum rewritten (8 Dec, GTX 1050)
+dsmc.py: the inclusive prefix sum of the collision-cell counts (all levels x M^3 = 20-29M cells,
+every substep) in a tree of tile levels, SCAN_T cells per thread, neighbouring threads on
+neighbouring tiles (the original _scan_blocks: 512 consecutive cells per thread, reads 2 KB
+apart).  Opt-in (--cell-scan tiled).  tools/t_cellscan.py, runs/fhc_100k_keep/t_cellscan_1050.txt.
+* Exactness (A): starts equal to the original and to numpy's cumsum bit for bit at 12 sizes
+  (1 cell .. 28.9M, every edge of the tree), nothing written at or beyond ncells: PASS on cuda and cpu.
+* Speed of one prefix sum (B), cuda, ms at 14 / 20 levels: blocks 72.5 / 105.8; tiled with 2 cells
+  per thread 15.0 / 20.9, **4: 7.8 / 10.9**, 8: 10.8 / 15.7, 16: 22.2 / 31.8, 32: 30.4 / 43.6.
+  SCAN_T = 4 chosen.  On the CPU the tiled version is slower (22 vs 12 ms): GPU only.
+* PTX (C): the tiled kernels contain no atomic instruction at all: PASS.
+* Whole run (bench_gpu CELLSCAN=tiled, with --rad-cg64 on --rad-sums tree --kick-sums tree
+  --compensated-drift on; files bench_1050_{28838,40862}_rec_scan.txt), against the profile above:
+  | | before | tiled |
+  |---|---|---|
+  | 28838, collisions ms | 99-100 | 32-33 |
+  | 28838, ms per substep (step 1 / step 2) | 823 / 1023 (893 overall) | 750 / 914 (808 overall) |
+  | 40862, collisions ms | 142 | 45 |
+  | 40862, ms per substep | 1113 | 1020 |
+  i.e. 8-10% faster overall, as estimated.  Same warm-up state as earlier tests (rho_c 2.046e-8,
+  T_c 1569.6 K at step 28904).
+* CLI: copy of ckpt 28838 resumed with --cell-scan tiled (+ the recommended flags) to step 28904:
+  prints the setting, stores "cell_scan": "tiled" in config.json, same rho_c/T_c as above.
+* What is left in "collisions" (~32 ms): _count, _scatter, pairing and the collisions themselves.
