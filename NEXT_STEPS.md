@@ -2023,3 +2023,25 @@ runs/ab2_rtol_a (1e-4), ab2_rtol_c (1e-3), ab2_rtol_b (1e-4), same flags incl. -
 * Conclusion: in the second core 1e-3 gains only 10% and is borderline on T_c -> keep 1e-4 there.
   1e-3 remains acceptable in the first-core phase (1.26x, inside the noise).  A better test would log
   T_c more often (the log interval, not the physics, limits this comparison).
+
+## --rad-extrap: extrapolated start for the radiation CG - tried, no gain (8 Dec evening, GTX 1050)
+radpack.py, opt-in (--rad-extrap on, packed solver): the CG starts from E + (dt/dt_prev)(E - E_prev)
+(the last two solutions; per level, only if its box has not moved; limited to [E/2, 2E]; float32
+history array, ~4 B per packed cell, made on first use) instead of E.  tools/t_radextrap.py: from
+fhc_100k ckpt 28838 with all recommended flags, one big step (66 substeps, 17 radiation solves);
+at every solve, from the same saved state, start from E (off) and extrapolated (on), every 4th
+also a 1e-6 reference.  Restore check: off twice bit-identical.  runs/fhc_100k_keep/t_radextrap_28838.txt.
+* Iterations (16 solves with history): off 9568, on 9768 (**+2%**); per solve -5% .. +13%, no trend
+  (off 552-640, on 552-648).  Solve time +4%.  RESULT: FAIL (no fewer iterations).
+* Accuracy unchanged (4 references at 1e-6, 848-952 iterations): worst E error off 9.3e-8, on 7.6e-8;
+  q 9.8e-5 vs 5.9e-5.
+* Why: the CG stops on the largest relative residual of any single cell, |r| / (diag max(|E|, Ef))
+  (radpack rel / rel_t).  A better start lowers the error in the bulk, but the count is set by the
+  slowest cells / smooth modes: converging from 1e-4 to 1e-6 takes only ~300 more iterations, i.e.
+  most of the work is the first decades, which the start guess hardly shortens.
+* Status: kept opt-in (off by default, nothing changes without it), **not recommended**.  The second
+  core was not tested (one big step there is far longer).  What could still cut iterations: a
+  stopping test that is not the single worst cell (e.g. energy-weighted, with a looser cap per cell)
+  - but that changes what "converged" means and needs its own accuracy A/B; or a preconditioner
+  stronger than Jacobi at lower cost than the multigrid tried on 5 Dec.
+

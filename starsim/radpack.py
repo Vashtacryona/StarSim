@@ -114,6 +114,8 @@ class PackedSolver:
             self.ca, self.cwx, self.cwy, self.cwz = f(fp, 0, ct), f(fp, 0, ct), f(fp, 0, ct), f(fp, 0, ct)
             self.cx, self.cx2, self.cb = f(fp, 0, ct), f(fp, 0, ct), f(fp, 0, ct)
         self._tree = fb.finalize()
+        # --rad-extrap (opt-in, 8 Dec): previous solution per packed level, made on first use
+        self.hist = None; self._htree = None; self.hkeys = [None] * L; self.hdt = None
 
     def release(self):
         """free the arrays (the instance is unusable afterwards).  Taichi recompiles
@@ -121,6 +123,54 @@ class PackedSolver:
         on disk is read again: do not edit starsim/ while a run is going)"""
         if self._tree is not None:
             self._tree.destroy(); self._tree = None
+        if self._htree is not None:
+            self._htree.destroy(); self._htree = None
+
+    # ---------------------------------------------------------------- start guess (--rad-extrap)
+    def _ensure_hist(self):
+        if self.hist is None:
+            fb = ti.FieldsBuilder()
+            self.hist = ti.field(ti.f32)
+            fb.dense(ti.ijkl, (self.L, self.N, self.N, self.N)).place(self.hist)
+            self.hg = ti.field(ti.f32)
+            fb.dense(ti.i, (self.L,)).place(self.hg)
+            self._htree = fb.finalize()
+
+    @ti.kernel
+    def _extrap(self, nl: ti.i32):
+        """x (= E, the last solution) -> E + g_j (E - E_prev) on the unknowns of packed level j,
+        limited to [E/2, 2E]; only where both are positive and the level's box has not moved
+        (g_j = 0 otherwise).  Then E_prev = E (0 on covered cells, so newly uncovered cells
+        are not extrapolated next time)."""
+        for j, i0, i1, i2 in ti.ndrange(nl, self.N, self.N, self.N):
+            J4 = ti.Vector([j, i0, i1, i2])
+            if self.mask[J4] == 1:
+                e = ti.cast(self.x[J4], ti.f32)
+                h = self.hist[J4]
+                gj = self.hg[j]
+                if gj > 0 and h > 0 and e > 0:
+                    xn = ti.min(ti.max(e + gj * (e - h), 0.5 * e), 2.0 * e)
+                    self.x[J4] = ti.cast(xn, self.x.dtype)
+                self.hist[J4] = e
+            else:
+                self.hist[J4] = 0.0
+
+    def extrapolate_start(self, levs, dts, factor):
+        """set the CG start from the last two solutions (after pack with init_x = 1).
+        The factor scales the linear step E_n - E_{n-1} by dts/dts_prev (at most 2)."""
+        self._ensure_hist()
+        nl = len(levs)
+        keys = [(id(l), tuple(np.asarray(l.lo_np).ravel().tolist())) for l in levs]
+        ratio = min(dts / self.hdt, 2.0) if self.hdt else 0.0
+        g = np.zeros(self.L, np.float32)
+        for j in range(nl):
+            if self.hkeys[j] is not None and self.hkeys[j] == keys[j]:
+                g[j] = factor * ratio
+        self.hg.from_numpy(g)
+        self._extrap(nl)
+        self.hkeys = keys + [None] * (self.L - nl)
+        self.hdt = dts
+        return g[:nl]
 
     # ---------------------------------------------------------------- packing
     @ti.kernel
@@ -954,6 +1004,8 @@ class PackedSolver:
             else:
                 self.make_diag(nl)
             nq = int(self.nif[None]) if self.fused else 0
+            if npass == 0 and float(getattr(H, "rad_extrap", 0.0)) > 0:
+                self.extrapolate_start(levs, dts, float(H.rad_extrap))
             if mg:
                 self._mg_build(nl)
             self.matvec(self.x, self.Ap, nl)

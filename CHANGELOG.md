@@ -4,6 +4,17 @@ What changed, why, and how it was checked.  Newest first.  Status: **default** (
 every run), **opt-in** (needs a flag), **test only**.  Details and numbers are in
 NEXT_STEPS.md under the same dates; the owner's requirements are in PRINCIPLES.md.
 
+## 8 Dec 2026 - `--rad-extrap`: extrapolated start for the radiation CG (opt-in, not recommended)
+
+* What: new `--rad-extrap on|off` (packed solver): the CG starts from E + (dt/dt_prev)(E - E_prev)
+  instead of E (per level, unmoved boxes only, limited to [E/2, 2E]; float32 history array made on
+  first use).  Stored in config.json, can be changed on resume.  tools/t_radextrap.py (new).
+* Why: radiation is ~60% of a substep; a better start might need fewer iterations.
+* Check (GTX 1050, ckpt 28838, 16 paired solves; NEXT_STEPS "--rad-extrap"): +2% iterations, +4%
+  solve time, same accuracy against 1e-6 references: FAIL.  The stop test is the worst single
+  cell's residual, which a better start guess barely shortens.
+* Status: opt-in, off by default, not recommended.
+
 ## 8 Dec 2026 - Radiation tolerance A/B, 1e-3 vs 1e-4 (test only, measurement); tools/cmp_rtol.py
 
 * What: three ~20 yr resumes of fhc_100k ckpt 28838 with all recommended flags + --rad-lean on:

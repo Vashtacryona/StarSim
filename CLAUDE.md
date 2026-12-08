@@ -150,6 +150,8 @@ Run from the project root; all take `STARSIM_ARCH=cuda` to use the GPU (default 
   COMPDRIFT=1, CELLSCAN=tiled.
 * t_radlean.py (8 Dec) - --rad-lean vs the cg64 tree solver: 1e-6 round-off check, 1e-4 accuracy vs
   a multigrid reference, speed per iteration.  bench_gpu.py / t_ptxscan.py take RADLEAN=1.
+* t_radextrap.py [NBIG] (8 Dec) - --rad-extrap: at every radiation step of a run, paired solves from
+  the same state with and without the extrapolated start (+ 1e-6 references): iterations, accuracy.
 * cmp_rtol.py REF REF2 TEST... (8 Dec) - compares runs (folders with console/log) along the density
   track: T_c(rho_c), t(rho_c), Etot, yr/h; noise = REF vs REF2; verdict inside/outside the noise.
 * Older: t_cond.py (heat conduction of a hot ball), t_kp3d.py, t_kpgrad.py, t_kpdiag.py,
@@ -302,7 +304,8 @@ Run from the project root; all take `STARSIM_ARCH=cuda` to use the GPU (default 
   28838): --rad-rtol 1e-3 is inside the 1e-4 run-to-run noise in T_c(rho_c) and timing, same Etot
   drift, 1.26x faster - first-core phase.  Second core (runs/ab2_rtol_*, from 40862): borderline
   (~1% T_c differences, 2.2x the noise on one measure, inside on another), only 1.10x faster ->
-  keep 1e-4 there.
+  keep 1e-4 there.  `--rad-extrap on` (extrapolated CG start) tried: +2% iterations, no gain - not
+  recommended (the CG stops on the worst single cell).  NEXT_STEPS "--rad-extrap".
   NEXT_STEPS "--rad-lean", "Radiation tolerance A/B".
 * Rotation (owner asked to keep this for later): be_500k_sph2 has none; real first
   cores rotate.  Problems and tests are listed in NEXT_STEPS "Rotation: to come back
