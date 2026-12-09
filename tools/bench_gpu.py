@@ -6,6 +6,8 @@
 #       RADFUSED=1, RADPREC=mg (packed radiation options, default: as config.json), MG=s,c,omega
 #       LEVLOOP=1, GPUGRAV=1, FEWREADS=1 (launch/wait reductions); ALLFAST=1 sets all four
 #       RADFP64=1 (--rad-fp64: float64 radiation), RADCG64=1 (--rad-cg64: float64 CG vectors), RADSUMS=tree|atomic (--rad-sums; default: as config.json), KICKSUMS=tree|atomic (--kick-sums), COMPDRIFT=1 (--compensated-drift on), CELLSCAN=tiled (--cell-scan), RADLEAN=1 (--rad-lean on)
+#       RADRTOL=x (--rad-rtol; default: as config.json), RADATOL=x (--rad-atol; 0 = off), RADPREC=poly (--rad-precond poly)
+#       Several flag sets in one go: tools/bench_flags.py
 # 1. environment: GPU, driver, Taichi, CuPy FFT against numpy (must agree)
 # 2. fixed costs: launching an empty kernel, waiting for a number from the GPU
 # 3. from the checkpoint, set up like starsim/run.py (kinetic pressure, SPH list, packed
@@ -90,7 +92,9 @@ print(f"empty kernel launch {1e6 * t_launch:.1f} us;  kernel returning a number 
 print("\n== 3. run from the checkpoint", flush=True)
 H.safe_mode = True
 from starsim import grid as _grid
-_grid.Mesh.rtol = float(cfg.get('rad_rtol', 1e-3) or 1e-3)
+_grid.Mesh.rtol = float(_o.environ.get('RADRTOL') or cfg.get('rad_rtol', 1e-3) or 1e-3)
+_ra = float(_o.environ.get('RADATOL') or cfg.get('rad_atol') or 0)
+H.rad_atol = _ra if _ra > 0 else None                # --rad-atol
 H.fast_radiation = bool(cfg.get('fast_radiation', False))
 H.rad_fused = _o.environ.get('RADFUSED', '1' if cfg.get('rad_fused') else '0') == '1'
 H.rad_precond = _o.environ.get('RADPREC', cfg.get('rad_precond', 'jacobi') or 'jacobi')
@@ -120,7 +124,7 @@ if kr > 0:                                           # as run.py main()
 print(f"levels {len(H.levels)}, particles {g.n[None]}, finest cell {H.finest.dx:.3g} AU, "
       f"fast radiation {H.fast_radiation} (fused {H.rad_fused}, precond {H.rad_precond}, sums {H.rad_sums}, kick sums {H.kick_sums}, few reads {H.few_reads}), "
       f"lev-loops {H.lev_loops}, gpu-gravity {H.gpu_gravity}, SPH list {getattr(H, 'sph_nlist', False)}, "
-      f"stencil {g.grav_stencil}, rad-cg64 {H.rad_cg64}, compensated drift {H.compensated_drift}, cell scan {g.cell_scan}, rad-lean {H.rad_lean}", flush=True)
+      f"stencil {g.grav_stencil}, rad-cg64 {H.rad_cg64}, compensated drift {H.compensated_drift}, cell scan {g.cell_scan}, rad-lean {H.rad_lean}, rad-rtol {_grid.Mesh.rtol:g}, rad-atol {H.rad_atol}", flush=True)
 
 _report = sim.prof.report                    # advance() prints and resets it every 50 substeps:
 sim.prof.report = lambda reset=True: ""      # keep the totals for the whole big step instead

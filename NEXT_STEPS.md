@@ -2110,3 +2110,12 @@ compared by tools/cmp_rtol.py with the 1e-4 noise pairs ab_rtol_a/b and ab2_rtol
   Both ways of cutting radiation iterations are now tried: the stop test (atol) gives what rtol
   1e-3 gives, the preconditioner (poly) gives fewer but dearer iterations.  The CG on this GPU is
   memory-bound; what is left is the cost per iteration, not the number of iterations.
+
+## Before the 500k 5090 run: tools/bench_flags.py (8 Dec night)
+Every flag since 6 Dec (--rad-cg64, --compensated-drift, --cell-scan tiled, --rad-lean, --rad-atol,
+--rad-rtol 1e-3, --rad-precond poly) was measured only on the 1050.  The 5090 at 100k spent ~5000
+launches x 11 us per substep (~half of its 119 ms), so cutting iterations may help more there than here.
+tools/bench_flags.py runs each set from be_500k_5090_keep 19148 (first core) and 46051 (second collapse).
+1050 check (fhc_100k 28838): dec6 1185 ms, dec8_atol 686 ms (1.73x), dec8_poly 748 ms.
+To read on the 5090: dec8 vs dec6 (do the 1050 flags pay there?), atol and rtol3 vs dec8, poly vs atol,
+and from dec8_prof what dominates at 500k (launches, SPH list build, radiation).

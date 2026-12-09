@@ -155,6 +155,10 @@ Run from the project root; all take `STARSIM_ARCH=cuda` to use the GPU (default 
 * t_radstop.py (8 Dec) - what stops the radiation CG: per check max-rel, weighted, percentiles, worst
   cell (level, x/E_floor).  t_radatol.py - one radiation step, --rad-atol / --rad-precond poly variants
   vs an rtol 1e-7 reference (env ATOLS, POLY=1, POLYC, PATOL).  t_ptxscan.py takes RADPREC=poly.
+* bench_flags.py (8 Dec) - speed of several flag sets (dec6, dec8, dec8_atol, dec8_rtol3, dec8_poly,
+  dec8_prof) from the same checkpoints, one process each, table at the end; for the rented 5090 before a
+  500k run.  env CKPTS (';'-separated; default the two be_500k_5090_keep checkpoints 19148 / 46051),
+  VARIANTS, NBIG, OUT, DRY=1.  bench_gpu.py now also takes RADRTOL, RADATOL.
 * cmp_rtol.py REF REF2 TEST... (8 Dec) - compares runs (folders with console/log) along the density
   track: T_c(rho_c), t(rho_c), Etot, yr/h; noise = REF vs REF2; verdict inside/outside the noise.
 * Older: t_cond.py (heat conduction of a hot ball), t_kp3d.py, t_kpgrad.py, t_kpdiag.py,

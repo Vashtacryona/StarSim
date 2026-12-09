@@ -4,6 +4,19 @@ What changed, why, and how it was checked.  Newest first.  Status: **default** (
 every run), **opt-in** (needs a flag), **test only**.  Details and numbers are in
 NEXT_STEPS.md under the same dates; the owner's requirements are in PRINCIPLES.md.
 
+## 8 Dec 2026 - tools/bench_flags.py: flag-set benchmark for the rented GPU (test only)
+
+* What: runs tools/bench_gpu.py once per flag set (6 Dec 5090 flags; + rad-cg64, compensated drift,
+  cell-scan tiled, rad-lean; + --rad-atol 0.01; + --rad-rtol 1e-3; + poly; + kernel profiler) from the
+  same checkpoints and prints ms per substep and the speed-up vs the 6 Dec set.  Every set names every
+  flag, so the checkpoint's config.json does not leak in.  bench_gpu.py takes RADRTOL and RADATOL.
+* Why: all flags since 6 Dec were measured only on the GTX 1050; the 5090 is limited by other things
+  (launch overhead ~half of the 100k substep), so they may pay off differently there.
+* Check (GTX 1050, fhc_100k 28838, NBIG 1): dec6 1185 ms, dec8 + atol 0.01 686 ms (1.73x), dec8 + poly
+  + atol 748 ms, profiler set ran; each log shows the flags it set.  The 500k checkpoints were not run
+  here (memory).
+* Status: test only.
+
 ## 8 Dec 2026 - `--rad-atol` (stop test) and `--rad-precond poly` (preconditioner) for the radiation CG (opt-in)
 
 * What: `--rad-atol X` (packed solver; stored in config.json, can be changed on resume): a cell
