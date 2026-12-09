@@ -2045,3 +2045,68 @@ also a 1e-6 reference.  Restore check: off twice bit-identical.  runs/fhc_100k_k
   - but that changes what "converged" means and needs its own accuracy A/B; or a preconditioner
   stronger than Jacobi at lower cost than the multigrid tried on 5 Dec.
 
+## What stops the radiation CG; --rad-atol and --rad-precond poly (8 Dec night, GTX 1050)
+### Diagnosis (tools/t_radstop.py, fhc_100k ckpt 28838, runs/fhc_100k_keep/t_radstop_28838.txt)
+One radiation step = 3 CG solves (newton = 2 re-linearisations): 416 + 120 + 8 = 544 iterations at
+rtol 1e-4.  The stop test is the largest relative residual of any cell, |r| / (diag max(|E|, E_floor)),
+E_floor = a (10 K)^4 = 7.6e-11 erg/cm^3 ("errors below a 10 K field do not matter", grid.py Efloor).
+* The cell that sets it is almost always on the outermost thick level with E ~ E_floor (x/E_floor
+  0.2-1.3, 1e-9 of the peak): the floor demands 1e-4 of a 10 K field there.
+* Pass 0: from ~300 iterations on, the energy-weighted error vs a 1e-9 reference stays 1-2e-5 while
+  the max measure waits for cold cells (cells above tolerance: 7000 -> 0 over the last ~110 iterations).
+  Pass 1: below 1e-4 on every weighted measure from the start, 120 iterations spent on ~1000 cold cells.
+* A weighted stop test instead (sum|r| / sum diag max(|E|,Ef)) is not equivalent: at weighted 1e-4
+  (160 iterations) the field is still 5e-3 off.  The useful change is the floor, not the norm.
+### --rad-atol X (opt-in): converged where |r|/diag <= max(rtol |E|, X E_floor)
+The original is X = rtol.  tools/t_radatol.py: one radiation step from one state, against an rtol
+1e-7 reference; R = the original at rtol 1e-3 for scale.  runs/fhc_100k_keep/t_radatol_{28838,40862}.txt.
+| 28838 (first core) | iterations | E mean / max err | q err | gas max de/e | cold T_rad err |
+|---|---|---|---|---|---|
+| original 1e-4 | 544 | 8.1e-8 / 9.8e-6 | 1.5e-5 | 2.2e-7 | 5.4e-5 |
+| rtol 1e-3 | 320 | 3.2e-7 / 2.9e-4 | 2.0e-3 | 2.3e-5 | 4.6e-4 |
+| atol 1e-3 | 424 | 1.0e-7 / 5.5e-5 | 8.1e-5 | 1.2e-6 | 9.4e-4 |
+| **atol 1e-2** | **328** | 3.1e-7 / 1.0e-4 | 1.4e-5 | 9.0e-7 | 4.4e-3 |
+| atol 3e-2 | 280 | 1.4e-6 / 6.0e-4 | 6.7e-5 | 3.0e-6 | 2.7e-3 |
+| atol 1e-1 | 248 | 4.6e-6 / 1.4e-3 | 3.1e-4 | 5.9e-6 | 1.3e-2 |
+* atol 1e-2: the iterations of rtol 1e-3 (0.60x, solve 2.37 -> 1.51 s) with the exchange q as accurate
+  as the original and 25x better than rtol 1e-3; particle energies within 9e-7 of the reference;
+  radiation temperature of the coldest cells within 0.44% (0.04 K at 10 K).  Strict test (2x the
+  original) fails only on E max (1.0e-4 = the tolerance itself); every measure better than rtol 1e-3.
+* 40862 (second core, 20 levels): 264 -> 232 iterations (0.88x), strict PASS (all measures as the
+  original).  (q and gas-sum differ 9% from the reference for every variant including the original -
+  the net exchange there is a small difference of large terms; the variants agree with each other.)
+### --rad-precond poly (opt-in, needs --rad-sums tree): z = 2 D^-1 r - D^-1 B D^-1 r / c
+B = operator within each level.  Symmetric positive definite (D^-1 B has eigenvalues in (0, 2)); maps
+the Jacobi-scaled spectrum l -> l (2 - l), up to ~4x smaller condition number, ~2x fewer iterations
+in theory.  Same file t_radpoly_28838.txt (POLY=1):
+* Iterations 544 -> 336 (0.62x; c = 1.2: 328), more accurate than the original (E max 7.7e-6, q 7.3e-6);
+  P2 bit-identical to P.  But each iteration costs ~7 ms instead of 4.3 (the lean Jacobi path; poly
+  needs two extra passes, y = r/D and the neighbour pass): solve 2.33-2.94 s vs 2.37 s - no gain.
+* With atol 1e-2: 328 -> 264 iterations (0.80x), 1.49 -> 1.92 s: slower.  Once the cold-cell tail is
+  gone the remaining iterations are cheap ones for Jacobi.  Fusing y into the update would save ~1 ms
+  per iteration - still about break-even.  Kept opt-in, not recommended on bandwidth-limited GPUs.
+
+* PTX (tools/t_ptxscan.py RADCG64=1 RADPREC=poly KICKSUMS=tree, 1 big step from 28838): poly_y and
+  poly_t compiled, no float64 atomics (rule 8): PASS.
+### --rad-atol 0.01 in a run (A/B, 8 Dec night, same flags and start states as "Radiation tolerance A/B")
+runs/ab_atol (first core, from 28838 to step 32860, ~20 yr) and runs/ab2_atol (second core, from
+40862 to step 43919, 0.02 yr), all recommended flags + --rad-lean on --rad-rtol 1e-4 --rad-atol 0.01,
+compared by tools/cmp_rtol.py with the 1e-4 noise pairs ab_rtol_a/b and ab2_rtol_a/b.
+* First core: d ln T_c max 9.3e-3 vs noise 5.3e-3 (1.8x; criterion 2x: inside), mean +8.6e-4, at
+  the end +1.4e-3; dt max 2.2 yr (noise 1.0), at the end +0.26 yr.  At rho_c 4.14e-8: T_c 1855.5 /
+  1856.0 (1e-4) vs 1858.4 K.  Etot -1.20e39 vs -1.56e39 / -1.46e39 erg: no extra drift.
+  Speed: 3956 substeps in 63.1 min vs 77.3 / 74.8 min: **1.21x** (19.4 vs 16.2 yr/h).
+  For comparison rtol 1e-3 (ab_rtol_c): 6.2e-3 max (1.2x noise), 1.27x.
+* Second core: d ln T_c max 1.79e-2 vs noise 9.2e-3 (1.95x: just inside), mean +4.2e-3, at the end
+  -1.1e-3; end T_c 25904 / 25964 (1e-4) vs 25905 K.  Etot -2.18e40 vs -1.77e40 / -2.10e40 (noise
+  range ~3e39; just outside it, same sign as all three - the known second-core energy error).
+  Speed: 3057 substeps in 52.0 min vs 3039 / 2978 in 52.3 / 50.0 min: **1.00x** - no gain (the
+  0.88x iterations of one solve do not show at 20 levels; rtol 1e-3 measured 1.13x the same way).
+* Conclusion: in the run --rad-atol 0.01 is not better than --rad-rtol 1e-3: slightly slower in the
+  first core (1.21x vs 1.27x) and no closer to the 1e-4 runs on T_c(rho_c) (both inside the noise;
+  the run comparison cannot see the 100x better gas-radiation exchange of the single-step test).
+  No gain in the second core.  Kept opt-in; acceptable in the first core for whoever prefers the
+  tighter exchange accuracy over the last 5% of speed; not recommended in the second core.
+  Both ways of cutting radiation iterations are now tried: the stop test (atol) gives what rtol
+  1e-3 gives, the preconditioner (poly) gives fewer but dearer iterations.  The CG on this GPU is
+  memory-bound; what is left is the cost per iteration, not the number of iterations.

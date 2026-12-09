@@ -61,6 +61,8 @@ class PackedSolver:
         self.gather_if = sums == "tree" and (fp == ti.f64 or self.vfp == ti.f64)
         self.lean_req = bool(lean)
         self.lean = bool(lean) and self.gather_if and precond == "jacobi" and not fused
+        assert precond != "poly" or (sums == "tree" and not fused), "--rad-precond poly needs --rad-sums tree, not --rad-fused"
+        self.poly_c = 1.0                            # --rad-precond poly: s(l) = 2 - l / c (set by the caller)
         self.mg_sweeps, self.mg_coarse, self.mg_omega = int(mg_sweeps), int(mg_coarse), float(mg_omega)
         sh = (L, N, N, N)
         fb = ti.FieldsBuilder()
@@ -101,6 +103,8 @@ class PackedSolver:
             self.fR, self.fRn, self.fP, self.fbeta, self.falpha = [ti.field(ti.f64) for _ in range(5)]
             for q in (self.fR, self.fRn, self.fP, self.fbeta, self.falpha):
                 fb.place(q)
+        if precond == "poly":
+            self.y = f(vf)                           # D^-1 r, read with its neighbours by poly_t
         if precond == "mg":
             self.zt = f()                            # second buffer of the fine-grid smoother
             # coarse grids N/2, N/4, ... 4 of every level, flat: grid g at offset co[g]
@@ -115,6 +119,7 @@ class PackedSolver:
             self.cx, self.cx2, self.cb = f(fp, 0, ct), f(fp, 0, ct), f(fp, 0, ct)
         self._tree = fb.finalize()
         # --rad-extrap (opt-in, 8 Dec): previous solution per packed level, made on first use
+        self.on_check = None                         # test hook: f(npass, iterations, max rel. residual, nl)
         self.hist = None; self._htree = None; self.hkeys = [None] * L; self.hdt = None
 
     def release(self):
@@ -752,6 +757,49 @@ class PackedSolver:
         for j, i0, i1, i2 in ti.ndrange(nl, self.N, self.N, self.N):
             self.p[j, i0, i1, i2] = self.z[j, i0, i1, i2]
 
+    # ---------------------------------------------------------------- polynomial preconditioner (opt-in)
+    # --rad-precond poly (8 Dec): z = s(D^-1 B) D^-1 r with s(l) = 2 - l / c, i.e.
+    #   z = 2 y - (B y) / (c D),  y = D^-1 r,
+    # B = the operator within each level (the couplings between levels left out, their diagonal part
+    # kept in D, as the multigrid preconditioner does).  M^-1 = 2 D^-1 - D^-1 B D^-1 / c is symmetric,
+    # and positive definite because D^-1 B has its eigenvalues in (0, 2) (diagonally dominant, a > 0)
+    # and c >= 1.  For c = 1 it maps an eigenvalue l of the Jacobi-scaled operator to l (2 - l): the
+    # small ones (slow modes) doubled, the largest pulled down - a condition number up to ~4x smaller,
+    # i.e. up to ~2x fewer CG iterations, for one extra pass over the cells and their neighbours.
+    @ti.kernel
+    def poly_y(self, nl: ti.i32):
+        for j, i0, i1, i2 in ti.ndrange(nl, self.N, self.N, self.N):
+            J4 = ti.Vector([j, i0, i1, i2])
+            v = ti.cast(0.0, self.y.dtype)
+            if self.mask[J4] == 1:
+                v = self.r[J4] / self.diag[J4]
+            self.y[J4] = v
+
+    @ti.kernel
+    def poly_t(self, nl: ti.i32, slot: ti.template(), c: ti.f64):
+        """z = 2 y - (B y) / (c diag); S[slot] = r.z (tree sum, no atomics)"""
+        M = nl * self.N * self.N * self.N
+        nk = (M + self.TT - 1) // self.TT
+        for t in range(self.TT):
+            a = ti.cast(0.0, ti.f64)
+            for kk in range(nk):
+                i = t + kk * self.TT
+                if i < M:
+                    J4 = self._cell(i)
+                    zz = ti.cast(0.0, ti.f64)
+                    if self.mask[J4] == 1:
+                        yi = ti.cast(self.y[J4], ti.f64)
+                        By = ti.cast(self._mv_cell(self.y, J4), ti.f64)
+                        zz = 2.0 * yi - By / (c * ti.cast(self.diag[J4], ti.f64))
+                        a += ti.cast(self.r[J4], ti.f64) * zz
+                    self.z[J4] = ti.cast(zz, self.z.dtype)
+            self.part[t] = a
+        self._tree_finish(slot, False)
+
+    def _poly(self, nl, slot):
+        self.poly_y(nl)
+        self.poly_t(nl, slot, float(self.poly_c))
+
     # ---------------------------------------------------------------- multigrid preconditioner (opt-in)
     # z = M r with M one V-cycle per level (levels independent: the operator without the
     # couplings between levels, but with their diagonal part), all levels in one launch.
@@ -970,6 +1018,11 @@ class PackedSolver:
             self._mg_apply(nl, 0)
             if restart == 1:
                 self.copy_zp(nl)
+        elif self.precond == "poly":
+            self._rp(nl, restart, 0)
+            self._poly(nl, 0)
+            if restart == 1:
+                self.copy_zp(nl)
         else:
             self._rp(nl, restart, 1)
 
@@ -985,8 +1038,16 @@ class PackedSolver:
         newton = levs[0].newton
         rtol = levs[0].rtol
         Ef = levs[0].Efloor()
+        # --rad-atol (opt-in, 8 Dec): converged where |r|/diag <= max(rtol |E|, atol E_floor); the
+        # original test is atol = rtol (the floor Ef enters the stopping measure only)
+        atol = getattr(H, "rad_atol", None)
+        if atol is not None and atol > 0:
+            Ef = Ef * float(atol) / float(rtol)
         lops = [ti.Vector(l.lo_np.astype(np.float32).tolist()) for l in levs]
         mg = self.precond == "mg"
+        poly = self.precond == "poly"
+        if poly:
+            self.poly_c = float(getattr(H, "rad_poly_c", 1.0) or 1.0)
         few = bool(getattr(H, "few_reads", False))
         total = 0
         for npass in range(newton + 1):
@@ -1014,6 +1075,8 @@ class PackedSolver:
             r = float(self.S[3])
             it = 0
             fails = 0
+            if self.on_check is not None:
+                self.on_check(npass, 0, r, nl)
             while it < maxit and not (r <= rtol):
                 if not np.isfinite(r):
                     fails += 1
@@ -1048,9 +1111,11 @@ class PackedSolver:
                     for _ in range(check):
                         self.matvec(self.p, self.Ap, nl)
                         self._dot(nl)
-                        self._upd(nl, 0 if mg else 1)
+                        self._upd(nl, 0 if (mg or poly) else 1)
                         if mg:
                             self._mg_apply(nl, 2)
+                        if poly:
+                            self._poly(nl, 2)
                         self.newdir(nl)
                         it += 1
                 # residual replacement; restart the directions if the recursive residual drifted
@@ -1068,6 +1133,8 @@ class PackedSolver:
                         self._resid(nl, 1)
                 self._rel(nl, Ef)
                 r = float(self.S[3])
+                if self.on_check is not None:            # test hook (tools/t_radstop.py)
+                    self.on_check(npass, it, r, nl)
             total += it
             for j, l in enumerate(levs):
                 self.unpack(j, l)

@@ -4,6 +4,27 @@ What changed, why, and how it was checked.  Newest first.  Status: **default** (
 every run), **opt-in** (needs a flag), **test only**.  Details and numbers are in
 NEXT_STEPS.md under the same dates; the owner's requirements are in PRINCIPLES.md.
 
+## 8 Dec 2026 - `--rad-atol` (stop test) and `--rad-precond poly` (preconditioner) for the radiation CG (opt-in)
+
+* What: `--rad-atol X` (packed solver; stored in config.json, can be changed on resume): a cell
+  counts as converged where |r|/diag <= max(rtol |E|, X E_floor) (E_floor = a (10 K)^4); the
+  original is X = rtol.  `--rad-precond poly` (needs --rad-sums tree, not --rad-fused): first-order
+  polynomial preconditioner z = 2 D^-1 r - D^-1 B D^-1 r / c within each level (SPD; new kernels
+  poly_y, poly_t with tree sums).  New tools: t_radstop.py (what stops the CG, per check),
+  t_radatol.py (one radiation step, variants vs an rtol 1e-7 reference; env ATOLS, POLY, POLYC,
+  PATOL); t_ptxscan.py takes RADPREC.
+* Why: the owner asked for the two remaining ways to cut radiation iterations.  t_radstop showed the
+  last cells to converge sit at the energy floor on the outermost thick level (~1e-9 of the peak).
+* Check (GTX 1050; NEXT_STEPS "What stops the radiation CG"): one step at 28838: atol 0.01 544 -> 328
+  iterations (solve 2.37 -> 1.51 s), exchange q as accurate as the original (1.4e-5), coldest-cell
+  T_rad within 0.44%; at 40862 0.88x, all measures as the original.  Poly: 0.62x iterations but
+  ~7 vs 4.3 ms each - no gain, slower combined with atol; PTX without f64 atomics (PASS).
+  Run A/B (runs/ab_atol, ab2_atol vs the 1e-4 noise pairs): first core inside the noise (1.8x
+  noise max, criterion 2x), same Etot drift, 1.21x faster (rtol 1e-3: 1.27x); second core just
+  inside (1.95x), 1.00x - no gain.
+* Status: both opt-in, off by default.  --rad-atol 0.01: acceptable in the first core, no better
+  than --rad-rtol 1e-3 there; not useful in the second core.  --rad-precond poly: not recommended.
+
 ## 8 Dec 2026 - `--rad-extrap`: extrapolated start for the radiation CG (opt-in, not recommended)
 
 * What: new `--rad-extrap on|off` (packed solver): the CG starts from E + (dt/dt_prev)(E - E_prev)

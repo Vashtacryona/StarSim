@@ -152,6 +152,9 @@ Run from the project root; all take `STARSIM_ARCH=cuda` to use the GPU (default 
   a multigrid reference, speed per iteration.  bench_gpu.py / t_ptxscan.py take RADLEAN=1.
 * t_radextrap.py [NBIG] (8 Dec) - --rad-extrap: at every radiation step of a run, paired solves from
   the same state with and without the extrapolated start (+ 1e-6 references): iterations, accuracy.
+* t_radstop.py (8 Dec) - what stops the radiation CG: per check max-rel, weighted, percentiles, worst
+  cell (level, x/E_floor).  t_radatol.py - one radiation step, --rad-atol / --rad-precond poly variants
+  vs an rtol 1e-7 reference (env ATOLS, POLY=1, POLYC, PATOL).  t_ptxscan.py takes RADPREC=poly.
 * cmp_rtol.py REF REF2 TEST... (8 Dec) - compares runs (folders with console/log) along the density
   track: T_c(rho_c), t(rho_c), Etot, yr/h; noise = REF vs REF2; verdict inside/outside the noise.
 * Older: t_cond.py (heat conduction of a hot ball), t_kp3d.py, t_kpgrad.py, t_kpdiag.py,
@@ -307,6 +310,12 @@ Run from the project root; all take `STARSIM_ARCH=cuda` to use the GPU (default 
   keep 1e-4 there.  `--rad-extrap on` (extrapolated CG start) tried: +2% iterations, no gain - not
   recommended (the CG stops on the worst single cell).  NEXT_STEPS "--rad-extrap".
   NEXT_STEPS "--rad-lean", "Radiation tolerance A/B".
+* 8 Dec (late night): the two remaining ways to cut radiation iterations tried.  `--rad-atol 0.01`
+  (opt-in; looser stop only for cells at the 10 K energy floor, where the CG spent ~40% of its
+  iterations): one solve 0.60x iterations at near-original accuracy; in a run 1.21x in the first
+  core (rtol 1e-3: 1.27x), inside the noise, 1.00x in the second core.  `--rad-precond poly`
+  (opt-in): 0.62x iterations but dearer ones, no gain - not recommended.  The CG is memory-bound:
+  what is left is cost per iteration.  NEXT_STEPS "What stops the radiation CG".
 * Rotation (owner asked to keep this for later): be_500k_sph2 has none; real first
   cores rotate.  Problems and tests are listed in NEXT_STEPS "Rotation: to come back
   to" (SPH viscosity needs a Balsara switch; DSMC envelope viscosity; switch-on shear

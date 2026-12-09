@@ -55,6 +55,7 @@ H.rad_sums = RADSUMS
 H.kick_sums = KICKSUMS
 H.rad_cg64 = _o.environ.get('RADCG64') == '1'
 H.rad_lean = _o.environ.get('RADLEAN') == '1'                # --rad-lean on
+H.rad_precond = _o.environ.get('RADPREC', 'jacobi')          # --rad-precond (poly: 8 Dec)
 H.compensated_drift = COMPDRIFT
 kr = float(cfg.get('kp_rho', 0) or 0)
 if kr > 0:                               # as run.py main()
@@ -95,8 +96,10 @@ print(f"kernels with float64 atomics or 64-bit compare-and-swap: {len(rows)}")
 for b in sorted(rows):
     print(f"  {b:44s} {', '.join(sorted(rows[b]))}")
 cg = (['resid_precond_t', 'dot_pAp_t', 'update_t', 'rel_t'] if RADSUMS == 'tree'
-      else ['resid_precond', 'dot_pAp', 'update', 'rel']) + (['matvec_t', 'make_diag_t'] if RADSUMS == 'tree' and '1' in (_o.environ.get('RADFP64'), _o.environ.get('RADCG64')) else ['matvec_a']) + ['newdir'] + (['matvec_dot_t', 'newdir_lean'] if _o.environ.get('RADLEAN') == '1' else [])
+      else ['resid_precond', 'dot_pAp', 'update', 'rel']) + (['matvec_t', 'make_diag_t'] if RADSUMS == 'tree' and '1' in (_o.environ.get('RADFP64'), _o.environ.get('RADCG64')) else ['matvec_a']) + ['newdir'] + (['matvec_dot_t', 'newdir_lean'] if _o.environ.get('RADLEAN') == '1' else []) + (['poly_y', 'poly_t'] if H.rad_precond == 'poly' else [])
 bad = [b for b in rows if b in cg]
+if H.rad_precond == 'poly':
+    bad += [b + ' (not compiled)' for b in ('poly_y', 'poly_t') if not any(x.startswith(b) for x in seen)]
 print(f"packed radiation CG kernels ({', '.join(cg)}): "
       f"{'PASS - no float64 atomics' if not bad else 'FAIL - ' + ', '.join(bad)}")
 if KICKSUMS == 'tree':

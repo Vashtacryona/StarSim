@@ -149,6 +149,7 @@ class Hierarchy:
         self.rad_mg = (1, 8, 0.8)
         self.rad_sums = "atomic"         # --rad-sums tree (opt-in, 6 Dec): CG sums without f64 atomics
         self.rad_cg64 = False            # --rad-cg64 on (opt-in, 8 Dec): packed CG vectors in float64
+        self.rad_atol = None             # --rad-atol X (opt-in, 8 Dec): packed CG absolute tolerance near the floor, units of E_floor
         self.rad_extrap = 0.0            # --rad-extrap on (opt-in, 8 Dec): CG start extrapolated from the last two solves
         self.rad_lean = False            # --rad-lean on (opt-in, 8 Dec): fewer memory passes per CG iteration
         self.kick_sums = "atomic"        # --kick-sums tree (opt-in, 6 Dec): kick energy ledger without f64 atomics

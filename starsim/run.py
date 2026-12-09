@@ -527,7 +527,7 @@ def default_config(a):
                 rad_fused=a.rad_fused == "on",
                 rad_precond=a.rad_precond or "jacobi", rad_sums=a.rad_sums or "atomic",
                 kick_sums=a.kick_sums or "atomic", rad_cg64=a.rad_cg64 == "on", compensated_drift=a.compensated_drift == "on",
-                cell_scan=a.cell_scan or "blocks", rad_lean=a.rad_lean == "on", rad_extrap=a.rad_extrap == "on",
+                cell_scan=a.cell_scan or "blocks", rad_lean=a.rad_lean == "on", rad_extrap=a.rad_extrap == "on", rad_atol=a.rad_atol,
                 lev_loops=a.lev_loops == "on", gpu_gravity=a.gpu_gravity == "on",
                 few_reads=a.few_reads == "on",
                 grav_split=a.grav_split or "cell", exact_rounding=a.exact_rounding == "on",
@@ -630,10 +630,11 @@ def main(argv=None):
                          "iteration in two GPU kernels (6 GPU tasks) instead of four (12 tasks); the same "
                          "arithmetic up to round-off.  Fewer launches: for fast GPUs where launches dominate.  "
                          "Kept by the run once set")
-    ap.add_argument("--rad-precond", choices=["jacobi", "mg"], default=None,
+    ap.add_argument("--rad-precond", choices=["jacobi", "mg", "poly"], default=None,
                     help="(opt-in, experimental, 5 Dec) with --fast-radiation: preconditioner of the "
                          "radiation solve.  jacobi (default): diagonal.  mg: a multigrid V-cycle on each "
-                         "level - fewer iterations, more work per iteration.  Same equations and the same "
+                         "level - fewer iterations, more work per iteration.  poly (8 Dec; needs --rad-sums "
+                         "tree): a first-degree polynomial in the Jacobi-scaled operator.  Same equations and the same "
                          "convergence test (--rad-rtol).  Kept by the run once set")
     ap.add_argument("--rad-sums", choices=["atomic", "tree"], default=None,
                     help="(opt-in, experimental, 6 Dec) with --fast-radiation: how the solver's "
@@ -664,6 +665,11 @@ def main(argv=None):
                          "iteration: p.Ap summed inside the matvec, z not stored.  Only with float64 CG "
                          "vectors and tree sums (--rad-cg64 on or --rad-fp64 on, --rad-sums tree), Jacobi, "
                          "not --rad-fused; otherwise ignored.  Same solve up to round-off.  Kept by the run once set")
+    ap.add_argument("--rad-atol", type=float, default=None,
+                    help="(opt-in, experimental, 8 Dec) packed radiation solver: a cell counts as converged when "
+                         "its residual is below rtol |E| or ATOL times the energy floor (a 10 K field).  Default: "
+                         "the original test (ATOL = rtol: 1e-4 of a 10 K field near the floor, which the coldest "
+                         "cells take most of the iterations to reach).  Kept by the run once set; 0 restores the original")
     ap.add_argument("--rad-extrap", choices=["on", "off"], default=None,
                     help="(opt-in, experimental, 8 Dec) packed radiation solver (--fast-radiation): start "
                          "each solve from E + (dt/dt_prev)(E - E_prev), the last two solutions, instead of "
@@ -804,6 +810,7 @@ def main(argv=None):
         if a.cell_scan is not None: cfg["cell_scan"] = a.cell_scan
         if a.rad_lean is not None: cfg["rad_lean"] = a.rad_lean == "on"
         if a.rad_extrap is not None: cfg["rad_extrap"] = a.rad_extrap == "on"
+        if a.rad_atol is not None: cfg["rad_atol"] = a.rad_atol if a.rad_atol > 0 else None
         for _k in ("lev_loops", "gpu_gravity", "few_reads"):
             if getattr(a, _k) is not None: cfg[_k] = getattr(a, _k) == "on"
         if a.cfl is not None: cfg["cfl"] = a.cfl
@@ -870,6 +877,10 @@ def main(argv=None):
         print("radiation CG with fewer memory passes (--rad-lean on, experimental)" +
               ("" if _lean_ok else ": NOT USED - needs --rad-cg64 on (or --rad-fp64 on), --rad-sums tree, "
                "--rad-precond jacobi, --rad-fused off"))
+    sim.H.rad_atol = cfg.get("rad_atol", None)
+    if sim.H.rad_atol:
+        print(f"radiation solve absolute tolerance {sim.H.rad_atol:g} x the energy floor (--rad-atol, experimental)" +
+              ("" if sim.H.fast_radiation else ": NOT USED - needs --fast-radiation"))
     sim.H.rad_extrap = 1.0 if cfg.get("rad_extrap", False) else 0.0
     if sim.H.rad_extrap:
         print("radiation solve starts from the last two solutions extrapolated (--rad-extrap on, experimental)" +
