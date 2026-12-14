@@ -2119,3 +2119,50 @@ tools/bench_flags.py runs each set from be_500k_5090_keep 19148 (first core) and
 1050 check (fhc_100k 28838): dec6 1185 ms, dec8_atol 686 ms (1.73x), dec8_poly 748 ms.
 To read on the 5090: dec8 vs dec6 (do the 1050 flags pay there?), atol and rtol3 vs dec8, poly vs atol,
 and from dec8_prof what dominates at 500k (launches, SPH list build, radiation).
+
+## PROPOSAL (13 Dec, not implemented): radiation pressure (force, work, advection)
+**Now:** radiation carries energy but no momentum.  Particles are kicked only by gravity and gas
+pressure (grid.py `_kick_one`); the FLD solve diffuses E and exchanges heat with the gas (`fld_setup`,
+`fld_exchange`).  Three terms are missing:
+* Force on the gas:  a_rad = kappa_R F / c = -lambda grad(E) / rho.  Opaque gas: lambda -> 1/3, so
+  -grad(E/3)/rho, the gradient of the radiation pressure.  E and lambda already exist in the solver.
+* Work:  light that pushes or is compressed must exchange that energy with the gas
+  (opaque: dE/dt = -(E/3) div v, with advection E ~ rho^(4/3)).  Force without work breaks Etot.
+* Advection:  trapped light moves with the gas, div(E v).  Now E stays on the grid and the gas
+  refills it by emitting.
+
+**Size (hand estimates from the runs' central values, not tests):**
+| | rho (g/cm^3) | T (K) | P_rad / P_gas |
+|---|---|---|---|
+| first core | 4e-8 | 1870 | ~1e-5 |
+| second core | 1.3e-2 | 25900 | ~5e-8 |
+Dusty envelope: compare L with L_Edd = 4 pi G M c / kappa, ~2600 L_sun per M_sun for kappa = 5 cm^2/g
+(26 L_sun for a 0.01 M_sun core); first cores are usually well below 1 L_sun.  So negligible in the
+current runs, not needed for the 500k run.  It can matter with a sink (accretion bursts of tens to
+hundreds of L_sun) and is essential for massive stars (above ~10-20 M_sun).
+
+**Relation to the emergent-pressure rule: derived, not emergent.**  E/3 assumes light moving equally in
+all directions (as the SPH mode's rho |w|^2 / 3 does for the gas), and E comes from a diffusion
+equation, not from photons.  In thin gas and at the core's surface lambda is an imposed interpolation
+(no shadows, no crossing beams).  **Owner's decision needed: is this acceptable as an opt-in flag?**
+
+**Options**
+* A. FLD force + work + advection together, one opt-in flag (proposed name --rad-pressure).  Guessed
+  cost 2-5% per substep (one gradient, one read per particle, a few grid passes); no smaller time step
+  expected (gas speeds, not c, set these terms).  Memory to check on the 1050 at 20 levels.  No
+  float64 atomic adds in the new kernels (rule 8).
+* B. Hybrid: photon packets (energy eps, momentum eps/c) in thin gas, diffusion in opaque gas.  Emergent
+  in the thin part only; guessed 2-10x slower, with noise in the heating.  Packets everywhere are not
+  feasible: ~tau^2 ~ 1e11 interactions to leave 1 AU of the first core (kappa ~ 1 cm^2/g).
+
+**Tests for A (each must be able to fail)**
+* R1 Static opaque slab with a fixed E gradient: acceleration = -grad(E/3)/rho; thin limit: kappa F / c.
+* R2 Uniform E: no net force, including across level boundaries.
+* R3 Uniform compression of opaque gas with heat exchange off: E ~ rho^(4/3).
+* R4 Trapped light in uniformly moving opaque gas: the E pattern moves with the gas.
+* R5 Radiation-dominated shock tube against the analytic jump conditions.
+* R6 Closed box: Etot (gas + radiation) flat; momentum given to the gas = momentum lost by the light.
+* R7 From fhc_100k 28838, on vs off: T_c(rho_c) inside the run-to-run noise (expected: no effect).
+
+**When:** with the sink's accretion luminosity (sink proposal D4).  B only if light escaping the envelope
+becomes a question of its own.
