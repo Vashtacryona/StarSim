@@ -477,6 +477,7 @@ class Hierarchy:
             # free-streaming neighbours that take part (and may switch on): dense enough to matter
             self.sph.rho_rel = min(1e-14, 0.3 * self.kp_rho_off)
             self.sph.use_nl = bool(getattr(self, 'sph_nlist', False))    # opt-in --sph-nlist
+            self.sph.use_bal = bool(getattr(self, 'sph_balsara', False))  # opt-in --sph-balsara
             self.sph.relax_passes = int(getattr(self, 'sph_relax', 3))   # --sph-relax (default 3)
             self.sph.compute(self.levels)
             return

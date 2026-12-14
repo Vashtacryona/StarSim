@@ -161,6 +161,10 @@ Run from the project root; all take `STARSIM_ARCH=cuda` to use the GPU (default 
   VARIANTS, NBIG, OUT, DRY=1.  bench_gpu.py now also takes RADRTOL, RADATOL.
 * cmp_rtol.py REF REF2 TEST... (8 Dec) - compares runs (folders with console/log) along the density
   track: T_c(rho_c), t(rho_c), Etot, yr/h; noise = REF vs REF2; verdict inside/outside the noise.
+* Rotation (13-14 Dec): t_balsara.py (--sph-balsara: exact flows, shock, gas ring; env PARTS), t_rot.py RUN (rotation of a
+  checkpoint's core; CPU), t_angmom.py NBIG (Lz ledger by stage; env BETA, CKPT; FAILS now: collisions lose ~2.5% of Lz per 10,000 yr).
+* t_h2.py {frozen|equilibrium} - --h2-spin: slow compression vs isentropes.  cmp_vaytet.py RUN... - T_c(rho_c) against the 1-D
+  collapses of Vaytet & Haugboelle 2017 (data in runs/ref_vaytet2017).
 * Older: t_cond.py (heat conduction of a hot ball), t_kp3d.py, t_kpgrad.py, t_kpdiag.py,
   t_track.py, t_eleak.py, t_eops.py, proto_kp.py (1-D prototype).  Some point at run
   folders from the original sandbox (runs/be3, runs/kpgpu).
@@ -320,6 +324,11 @@ Run from the project root; all take `STARSIM_ARCH=cuda` to use the GPU (default 
   core (rtol 1e-3: 1.27x), inside the noise, 1.00x in the second core.  `--rad-precond poly`
   (opt-in): 0.62x iterations but dearer ones, no gain - not recommended.  The CG is memory-bound:
   what is left is cost per iteration.  NEXT_STEPS "What stops the radiation CG".
+* 14 Dec: **rotating runs are not valid yet**: the DSMC collisions erase angular momentum (~2.5% per 10,000 yr, 30% by
+  the first core, inner gas loses nearly all).  Fix proposed, not implemented (NEXT_STEPS "Angular momentum is lost ...").
+  --t-bg 10 with the default cloud evaporates (no outside pressure).
+  With --preset-args '{"overdensity": 1.355}' it collapses, and --h2-spin equilibrium then reproduces Vaytet's run067 first core
+  (+1 to +28%; frozen 3:1 +45 to +85%): NEXT_STEPS "10 K cloud".  Use both for the regular 500k run.  Order of work: NEXT_STEPS "Order of work agreed".
 * Rotation (owner asked to keep this for later): be_500k_sph2 has none; real first
   cores rotate.  Problems and tests are listed in NEXT_STEPS "Rotation: to come back
   to" (SPH viscosity needs a Balsara switch; DSMC envelope viscosity; switch-on shear

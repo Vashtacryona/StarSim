@@ -4,6 +4,39 @@ What changed, why, and how it was checked.  Newest first.  Status: **default** (
 every run), **opt-in** (needs a flag), **test only**.  Details and numbers are in
 NEXT_STEPS.md under the same dates; the owner's requirements are in PRINCIPLES.md.
 
+## 14 Dec 2026 - angular-momentum tools: t_rot.py, t_angmom.py (test only); collisions lose rotation
+
+* What: t_rot.py (from a checkpoint: total Lz against the starting cloud, core flattening, v_phi vs circular);
+  t_angmom.py (change of Lz by stage of advance(), PASS below 0.1% per 10,000 yr).
+* Why: the 100k rotating collapses made first cores that hardly rotate.
+* Check (GTX 1050): FAIL, -2.3 to -2.6% of Lz per 10,000 yr, all of it in the DSMC collisions (NEXT_STEPS "Angular
+  momentum is lost in the collisions").  Not fixed yet; rotating runs are not valid until it is.
+* Status: test only.
+
+## 13 Dec 2026 - `--h2-spin equilibrium` (H2 heat capacity with ortho/para following the temperature; opt-in)
+
+* What: Gas(ortho_para=...) from the run's config (h2_spin; new runs only).  Default frozen 3:1, as before.
+  New tool tools/t_h2.py.
+* Why: the equation of state of Vaytet & Haugboelle 2017 appears to use it; it may explain our hotter first core.
+* Check (CPU, t_h2: 1000-fold slow compression through the real collision kernels against isentropes from an independent
+  level sum): frozen / equilibrium max error 0.9 / 1.8% (DSMC pairs), 0.3 / 0.3% (SPH mode); PASS.  GPU (14 Dec, 100k, 10 K,
+  overdensity 1.355): first core within 1-28% of the published run067, 45-85% too hot without it (NEXT_STEPS "10 K cloud").
+* Status: opt-in.
+
+## 13 Dec 2026 - `--sph-balsara on` (shear switch for the SPH viscosity; opt-in)
+
+* What: sph.py: pair viscosity times the mean of the two particles' f = |div v| / (|div v| + |curl v| + 1e-4 c_s/h),
+  gradients matrix-corrected (exact for linear flows), from a neighbour pass of its own.  Two additions: f is at least
+  min(1, -2 div v h/c_s) (strong compression keeps full viscosity) and f = 1 with too few neighbours.  New tool
+  t_balsara.py; t_nlist.py and t_ptxscan.py (env BALSARA=1) follow.
+* Why: SPH viscosity falsely heats and brakes shearing gas (a disk).
+* Check (GTX 1050, t_balsara): A exact flows PASS; B viscous heating in shear removed, momentum 4e-10, energy 2e-9, list =
+  cell search, PASS; D gas ring, 1 orbit: extra heating 128% -> 38% of the start, Lz kept to 3e-8, energy 1e-6, 3x shorter
+  step changes 0.8%, PASS; t_nlist PASS; PTX without f64 atomics PASS.  C shock without shear: FAIL, temperature 11% low
+  (limit 10%; 5% low without the switch); with shear PASS.  In a collapse: not tested, the 100k cores did not rotate
+  (entry above); on and off agree in T_c(rho_c) within ~7% from 1e-11 to 1.6e-9.
+* Status: opt-in, for rotating runs only.
+
 ## 8 Dec 2026 - tools/bench_flags.py: flag-set benchmark for the rented GPU (test only)
 
 * What: runs tools/bench_gpu.py once per flag set (6 Dec 5090 flags; + rad-cg64, compensated drift,

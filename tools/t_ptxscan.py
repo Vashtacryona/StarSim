@@ -57,6 +57,7 @@ H.rad_cg64 = _o.environ.get('RADCG64') == '1'
 H.rad_lean = _o.environ.get('RADLEAN') == '1'                # --rad-lean on
 H.rad_precond = _o.environ.get('RADPREC', 'jacobi')          # --rad-precond (poly: 8 Dec)
 H.compensated_drift = COMPDRIFT
+H.sph_balsara = _o.environ.get('BALSARA') == '1'            # --sph-balsara on
 kr = float(cfg.get('kp_rho', 0) or 0)
 if kr > 0:                               # as run.py main()
     H.kp_on = True; H.kp_rho_on = kr; H.kp_rho_off = kr / 3.0; H.kp_relax = float(cfg.get('kp_relax', 3.0))
@@ -111,3 +112,7 @@ if COMPDRIFT:
     db = [b for b in rows if 'drift_c' in b]
     print(f"compensated drift kernel (--compensated-drift on): "
           f"{'FAIL - not compiled' if not dc else ('PASS - no float64 atomics (' + ', '.join(sorted(dc)) + ')') if not db else 'FAIL - ' + ', '.join(db)}")
+if H.sph_balsara:
+    bs = [b for b in seen if 'balsara' in b]; bb = [b for b in rows if 'balsara' in b]
+    print(f"Balsara kernel (--sph-balsara on): "
+          f"{'FAIL - not compiled' if not bs else ('PASS - no float64 atomics' if not bb else 'FAIL - ' + ', '.join(bb))}")

@@ -695,8 +695,8 @@ t_estage_31371_rad1e-6.txt, t_core_31371_onerung.txt (PowerShell wrote them as U
   1. SPH pair viscosity (Monaghan alpha 1, beta 2, approaching pairs) has no shear
      switch: in a shearing flow it acts all the time, transports angular momentum out
      and heats (~ alpha_SS ~ 0.1 alpha h/H).  Fix: Balsara switch
-     f = |div v| / (|div v| + |curl v| + eps c_s/h) on alpha and beta; gkp (velocity
-     gradient tensor) already gives div and curl.  Opt-in flag, test first.
+     f = |div v| / (|div v| + |curl v| + eps c_s/h) on alpha and beta.  (Done 13 Dec, --sph-balsara; it
+    needs its own neighbour pass: gkp is zeroed in SPH mode.)  Opt-in flag, test first.
   2. DSMC envelope: collision partners up to a cell apart exchange momentum, a
      numerical viscosity ~ d^2/dt (same origin as the artificial conduction): it
      would transport angular momentum in the infalling envelope.
@@ -2166,3 +2166,139 @@ equation, not from photons.  In thin gas and at the core's surface lambda is an 
 
 **When:** with the sink's accretion luminosity (sink proposal D4).  B only if light escaping the envelope
 becomes a question of its own.
+
+## Comparison with published 1-D collapses: Vaytet & Haugboelle 2017 (13 Dec, CPU; tools/cmp_vaytet.py)
+A&A 598, A116: 143 spherical radiation-hydrodynamics collapses of Bonnor-Ebert-like clouds.  Closest to ours
+(1 M_sun, 10 K, 9237 AU): run067 (1 M_sun, 10 K, 7500 AU).  Their raw output (1.3-1.6 GB per run, CDS) was not
+reachable on 13 Dec, so the tracks were read from the vector drawing of their figure 2; the starting density
+and temperature of all 143 curves agree with their table C.1 to 0.003 dex.  Plot: runs/cmp_vaytet.png.
+| rho_c | run067 T_c | fhc_100k | be_500k_5090 |
+|---|---|---|---|
+| 1e-16 | 10.1 K | -63% | -65% |
+| 1e-13 | 13.1 | +10% | -12% |
+| 1e-11 | 55.4 | +40% | +28% |
+| 1e-10 | 142 | +67% | +53% |
+| 1e-9 | 399 | +44% | +43% |
+| 1e-8 | 1026 | +24% | +20% |
+| 1e-7 | 2101 | +2% | +3% |
+| 1e-6 | 2764 | +3% | +2% |
+| 1e-4 | 4764 | - | +1% |
+| 6e-3 | 16493 | +17% | +23% |
+* Second collapse (1e-7 to 1e-3): within 3%.  Second core: 17-23% hotter; T_c rises steeply there, few log lines,
+  and these are the runs without --compensated-drift.
+* First core 28-67% hotter at equal density.  Very likely the H2 spin states: the code uses a fixed 3:1 ortho:para
+  mixture (gamma 5/3 below ~80 K).  Adiabats from their own points with EQUILIBRIUM ortho/para reproduce run067:
+  1e-12 -> 1e-11 58 K (theirs 55; 3:1 gives 112), 1e-10: 140 (142; 205), 1e-9: 402 (399; 407).  Not yet proved by
+  running our code with it.  Neither choice is exact: conversion in cold gas is slow, and cloud H2 may be mostly para.
+  microphysics.py / Gas already have ortho_para="equilibrium"; no run flag.  Our 100k run lies at or slightly above
+  the top of their 10 K family near 1e-10.
+* Cloud phase: ours cools to 3.5-5 K, theirs stays at ~10 K.  Cause: every run so far used the default --t-bg 2.725
+  (CMB only), for which the README already says dense gas cools to 3-5 K.  --t-bg 10 is the matching setting.
+* Core properties (mass at the end; first-core radius theirs, 8.66 AU):
+| | run067 | fhc_100k | be_500k_5090 |
+|---|---|---|---|
+| mass inside 8.66 AU (M_sun) | 0.0357 | 0.0166 | 0.0129 |
+| first-core lifetime (yr) | 626 | ~530-640 | ~360-490 |
+| mass inside 0.00488 AU (second core, M_sun) | 0.00264 | 0.00211 | 0.00213 |
+  Our lifetimes run from rho_c 1e-11 / 1e-12 to the second core; theirs from the first accretion shock.  Our first
+  core has less than half their mass.  Expected direction for a colder cloud (infall ~ c_s^3 / G) and a larger,
+  less dense one; not separated.
+* To test: first-core run with ortho_para="equilibrium"; one with the cloud held near 10 K.
+
+## Order of work agreed with the owner (13 Dec)
+1. Finish the queued 100k runs at 10 K (--t-bg 10): runs/t10_100k_frozen, runs/t10_100k_equilibrium.
+2. Regular and rotating 500k runs on two 5090s (rotating: beta 0.005, --sph-balsara on).
+3. Sink particle, then other physics such as radiation pressure (see its section).
+4. Ion and ortho/para chemistry (next section).
+5. Magnetic fields, which need the ion densities from step 4.
+Set aside for now (owner, 13 Dec): anything further on the ortho:para ratio, including a fixed adjustable para share
+(one number, a third version of the H2 heat table).  Runs keep the fixed 3:1 mix by default, so first-core
+temperatures, sizes and lifetimes stay provisional.
+
+## Branching nested boxes (binary stars): option, decide after the sink particle (13 Dec, nothing implemented)
+* Now: one chain of boxes, each inside the last, following the densest peak.  A second core gets only the coarser levels.
+* Obstacle: a box is half its parent's width and stays >= 1 cell from the parent's edge, so two side by side do not fit
+  in one parent (offsets 1 .. N/2-1, width N/2).  Needs smaller boxes or an ownership rule for overlaps.
+* Work (estimate): peak finding with merge/remove, box tree, gravity and radiation between neighbours (the largest part;
+  shell_tau also assumes one centre), branch lookup for particles and SPH, per-box steps, ledgers and checkpoints.
+  With two cores up to ~2x time and grid memory.  Test: one core must reproduce the chain to round-off.
+* Cheaper first: sink particles (orbits and accretion without resolving both cores).
+* If resolved binaries are a goal, add the boxes BEFORE radiation pressure and magnetic fields (less rework and retesting).
+* Agreed with the owner: new features that cross box faces loop over a box's children and neighbours (lists), not
+  levels[k + 1] / levels[k - 1], so that a later tree does not break them.
+
+## Ion, CO and ortho/para chemistry: plan for later (13 Dec, nothing implemented)
+Idea (owner): let the ortho:para ratio emerge from reaction rates.  The rates are inputs; the composition is the
+result, as for H2 dissociation now.  A particle stands for ~1e51 molecules, so a probability acts as a fraction.
+* Stored per particle: ortho share of H2; share of CO in the gas.  Ions (H3+, H+, HCO+, electrons, charged dust)
+  react fast: solved as a balance each step.  Expected cost a few % and a few MB (estimate, not measured).
+* Conversion, cold gas (J = 0, 1 only): dn_o/dt = k_op n_ion [9 exp(-170.6 K/T) n_p - n_o].  k_op ~4.15e-10 cm^3/s at
+  10 K (Honvault et al. 2011); above ~300 K H atoms matter (Lique, Honvault & Faure 2014, arXiv 1402.5292).
+* Ions from cosmic rays, zeta = 3e-17 /s (used only for heating now).  Hand estimates, rate constants from memory,
+  good to a factor of a few:
+| conditions | n_ion (cm^-3) | conversion time | time available |
+|---|---|---|---|
+| cloud, CO in the gas: zeta / (1.7e-9 x 1e-4) | 2e-4 | ~430,000 yr | ~130,000 yr |
+| cloud, CO frozen out: 1e-5 sqrt(n_H2), upper limit | 5e-3 | >= ~17,000 yr | ~130,000 yr |
+| first core | <= 2e-4 | >= ~430,000 yr | ~600 yr |
+  So the mix may become mostly para in the cloud and then stays nearly fixed in the first core until it is hot.
+* gamma of our H2 + He mixture (3:1 fixed / equilibrium / all para): 50 K 1.67 / 1.31 / 1.66; 100 K 1.60 / 1.45 / 1.47;
+  150 K 1.51 / 1.48 / 1.37; 300 K 1.44 / 1.44 / 1.42.
+* Heat: each ortho -> para change releases 2.36e-21 J; rough estimate a few to tens of times the cosmic-ray heating in
+  the cold cloud.  Missing now.  CO freeze-out would also weaken the line cooling (now a formula without CO).
+* Open inputs: starting mix / age of the cloud, cosmic-ray rate, dust grain sizes.  Vaytet, Tomida & Chabrier 2014
+  (arXiv 1401.4299): the choice markedly affects the first core.
+* Stages, each an opt-in flag: (a) ortho share per particle with its heat capacity; (b) ion balance, conversion and
+  its heat; (c) CO freezing and evaporation, linked to the cooling.  Tests: 3:1 limit = current code, fast conversion
+  = equilibrium, the times above, energy conservation.
+
+## Angular momentum is lost in the collisions: rotating runs not valid yet (14 Dec; tools/t_rot.py, t_angmom.py)
+* rot005_100k_bal_on / _off (100k, beta 0.005): first cores nearly without rotation: v_phi -0.02 to -0.08 (on) and
+  +0.01 to +0.03 (off) of the circular speed, c/a 0.97 / 0.98, E_rot/|Egrav| 0.004 / 0.001.  Total Lz fell 29-30%
+  (95.3 -> 67.6 / 66.7 M_sun AU km/s) while 1.8% of the mass left; the loss starts at t = 0, before any gas leaves.
+  Specific Lz of the inner 2-10% of the mass: 9.9 -> 0.4 / -0.7 AU km/s.
+* Ledger by stage (t_angmom, GPU, ~17,000 yr): collisions -4.38% of Lz at beta 0.5 and -4.21% at 0.005; heating/cooling
+  -0.005%; gravity + pressure kicks, drift, radiation, splitting <= 0.0003%.  Rate -2.3 to -2.6% per 10,000 yr: FAIL.
+* Reason: a DSMC pair a distance d apart is sent off in a random direction.  Momentum and energy are kept, but the
+  pair's own spin mu d x g is erased, always in the sense that opposes the rotation.  Every run so far has this.
+* So these runs do NOT test the Balsara switch in a collapse: there is no disk for it to act on.
+* Candidate fix (not implemented): after the collisions of a cell, give its particles back the lost angular momentum as
+  a rigid rotation d_omega = I^-1 dL about the cell's centre of mass, then rescale the random velocities to keep the
+  energy (the standard correction in multi-particle collision methods).  Opt-in flag; sums without float64 atomics.
+  It restores the total; the too-large DSMC viscosity still moves angular momentum outwards, to be measured after it.
+* The earlier notes expected SPH viscosity to be the main problem for rotation; the loss in the envelope comes first.
+
+## --t-bg 10 with the default cloud: it evaporates (14 Dec)
+* runs/t10_100k_frozen and _equilibrium (--h2-spin): rho_c rose from 1.2e-18 to only ~1.55e-18, then the cloud spread and
+  every particle left the box.  Nothing learned about the H2 option.
+* Reason: a Bonnor-Ebert sphere is held together by outside pressure; ours sits in vacuum.  At T_bg 2.7 K it collapses
+  because the gas cools to ~4 K.  Options: a denser start (preset arg overdensity; 1.355 gives 7500 AU as in run067) or an
+  outside pressure.  A run should also stop by itself when no particles are left.
+
+## 10 K cloud with overdensity 1.355: collapses, and --h2-spin equilibrium matches run067 (14 Dec, GTX 1050)
+* runs/t10_od1.355_frozen and _equilibrium: 100k, --t-bg 10, --preset-args '{"overdensity": 1.355}' (R 7498 AU, as
+  run067), recommended flags, one run each (same seed).  Both stopped on time in the first core: rho_c 4.1e-9 / 4.0e-9,
+  T_c 1017 / 736 K, t 155,424 / 153,660 yr, 13 levels, ~1.5 h each.
+| rho_c | run067 T_c | their 10 K family | frozen 3:1 | equilibrium |
+|---|---|---|---|---|
+| 1e-16 | 10.1 K | 10-10 | -8% | -10% |
+| 1e-14 | 11.2 | 11-12 | +4% | +3% |
+| 1e-13 | 13.1 | 13-17 | - | +28% |
+| 1e-12 | 25.1 | 24-37 | - | +28% |
+| 1e-11 | 55.4 | 54-78 | +85% | - |
+| 1e-10 | 142 | 136-227 | +83% | +18% |
+| 1e-9 | 399 | 383-611 | +68% | +1% |
+| 3e-9 | 646 | 618-977 | +45% | +3% |
+  (- : no log line near that density.)
+* So the H2 heat capacity explains the hot first core: equilibrium is inside their family from 1e-14 on, frozen is above it
+  from 1e-11.  This shows we agree when we make THEIR assumption, not that real H2 follows it (see the chemistry plan).
+* The cold cloud was --t-bg 2.725: at 10 K the cloud phase is within ~10%.
+* Still different: mass inside 8.66 AU 0.0179 / 0.0173 M_sun at 4e-9 and growing (run067 0.0357 at its end).  Not the same
+  moment, so not settled; needs a run to the second core.
+* Etot is +2.79e42 erg here because the box is filled with 10 K radiation (Erad 3.50e42; at 2.7 K ~180x less for the
+  same box).  Change over the run -4.7e39 / -4.2e39 erg, ~0.1% of the final |Egrav|.
+* For a regular 500k run: these settings.
+
+## Energy step on resume (found 14 Dec, open)
+* Resuming a rotating 100k run from ckpt 6860 gave Etot -3.4718e41 where the original had -3.4691e41 at the same time (0.08%).
+  Suspected: the grids are rebuilt and the measured Egrav shifts.  Not confirmed.

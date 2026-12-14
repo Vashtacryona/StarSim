@@ -112,6 +112,7 @@ class Gas:
         # most at the rate coll_f * <g> / d, so heat and momentum cannot hop a whole
         # collision cell every (tiny) time step; set from the run's --low-conduction
         self.coll_f = ti.field(ti.f32, ())
+        self.ortho_para = ortho_para                # H2 spin mix of the heat capacity (--h2-spin)
         t = mp.build_tables(ortho_para=ortho_para)
         self.tn = t["n"]; self.tlog0 = t["logT0"]; self.tdl = t["dlogT"]
         self.tab = ti.field(ti.f32, (5, self.tn))
@@ -792,7 +793,7 @@ class Gas:
         pad = lambda a: np.concatenate([a, np.zeros((self.n_max - n,) + a.shape[1:], a.dtype)])
         self.v.from_numpy(pad(v))
         self.x.from_numpy(pad(rng.random((n, 3)).astype(np.float32)))
-        eint = e_frac * mp.internal_energy(np.array([T]), f2, self.X)[0] / KMS2
+        eint = e_frac * mp.internal_energy(np.array([T]), f2, self.X, self.ortho_para)[0] / KMS2
         self.e.from_numpy(pad(np.full(n, eint, np.float32)))
         self.f2.from_numpy(pad(np.full(n, f2, np.float32)))
         self.fi.from_numpy(pad(np.full(n, fi, np.float32)))
@@ -1121,7 +1122,7 @@ class Gas:
         eint = (w * e).sum() * KMS2
         # internal temperature: invert per-gram internal energy table
         Tg = np.geomspace(2, 1e6, 3000)
-        ei = mp.internal_energy(Tg, F2, self.X)
+        ei = mp.internal_energy(Tg, F2, self.X, self.ortho_para)
         T_int = np.interp(eint, ei, Tg) if F2 > 1e-6 else np.nan
         chem = (w * (self.eD * (1 - f2 - fi) + (self.eD + self.eI) * fi)).sum() * KMS2
         return dict(T=T, T_int=T_int, P_over_rho=P_over_rho, f2=F2, fi=FI,

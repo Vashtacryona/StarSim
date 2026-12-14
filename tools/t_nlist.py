@@ -102,4 +102,4 @@ def build():
 
 print(f"pieces (ms): list build {tm(build):.0f}, density pass with list {tm(lambda: sp._density(0, sp.dx, 1)):.0f}, "
       f"with cell search {tm(lambda: sp._density(0, sp.dx, 0)):.0f}, force pass with list "
-      f"{tm(lambda: sp._forces(1)):.0f}, with cell search {tm(lambda: sp._forces(0)):.0f}", flush=True)
+      f"{tm(lambda: sp._forces(1, 0)):.0f}, with cell search {tm(lambda: sp._forces(0, 0)):.0f}", flush=True)

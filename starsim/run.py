@@ -99,7 +99,8 @@ class Simulation:
         self.n_cap = int(n * cfg.get("split_factor", 3.0)) + 16 if cfg.get("split", False) else int(n * 1.05) + 16
         if state is not None and "m" in state:
             self.n_cap = max(self.n_cap, len(state["m"]) + 16)
-        self.gas = Gas(self.n_cap, sigma=cfg["sigma"], z_rot=cfg["z_rot"])
+        self.gas = Gas(self.n_cap, sigma=cfg["sigma"], z_rot=cfg["z_rot"],
+                       ortho_para=cfg.get("h2_spin", "frozen") or "frozen")     # --h2-spin
         self.gas.exact_rounding = bool(cfg.get("exact_rounding", False))     # before any kernel that uses iso() compiles
         self.gas.grav_sum = cfg.get("grav_levels", "nested") in ("sum", "sum-gradient")   # before the Hierarchy
         self.gas.grav_gread = cfg.get("grav_levels", "nested") == "sum-gradient"
@@ -522,6 +523,7 @@ def default_config(a):
                 kp_split=a.kp_split if a.kp_split is not None else 0.0625,
                 kp_method=a.kp_method or "sph", kp_ngb=a.kp_ngb or 64,
                 sph_nlist=a.sph_nlist != "off", sph_relax=a.sph_relax if a.sph_relax is not None else 3,
+                sph_balsara=a.sph_balsara == "on", h2_spin=a.h2_spin or "frozen",
                 rad_rtol=a.rad_rtol if a.rad_rtol is not None else 1e-4,
                 fast_radiation=a.fast_radiation != "off",
                 rad_fused=a.rad_fused == "on",
@@ -544,6 +546,11 @@ def main(argv=None):
     ap.add_argument("--arch", default="cuda", help="cuda (NVIDIA), vulkan or cpu")
     ap.add_argument("--zeta-cr", type=float, default=3e-17, help="cosmic-ray ionisation rate [1/s]")
     ap.add_argument("--no-radiation", action="store_true")
+    ap.add_argument("--h2-spin", choices=["frozen", "equilibrium"], default=None,
+                    help="heat capacity of H2's rotation.  frozen (default): ortho:para fixed at 3:1, rotation stores "
+                         "no heat below ~80 K (gamma 5/3).  equilibrium: ortho/para follow the temperature (gamma dips "
+                         "to ~1.3 near 50 K), as in the equation of state of Vaytet & Haugboelle 2017.  Real gas lies "
+                         "between (conversion is slow).  New runs only: it changes the meaning of the stored energies")
     ap.add_argument("--t-bg", type=float, default=2.725,
                     help="temperature of the radiation bathing the box [K]; 2.725 = CMB only (isolated). "
                          "~8-10 mimics the dust heating of the interstellar radiation field")
@@ -606,6 +613,11 @@ def main(argv=None):
                          "list for the density and force passes (same pairs, same results up to round-off, "
                          "tools/t_nlist.py; default on for new runs since 4 Dec).  Kept by the run once set; can be changed "
                          "when resuming")
+    ap.add_argument("--sph-balsara", choices=["on", "off"], default=None,
+                    help="with --kp-method sph: shear switch on the pair viscosity (Balsara 1995), for rotating "
+                         "clouds and disks: without it the viscosity also acts in differential rotation, heating "
+                         "the gas and moving angular momentum outwards (default off).  Kept by the run once set; "
+                         "can be changed when resuming")
     ap.add_argument("--sph-relax", type=int, default=None, metavar="N",
                     help="with --kp-method sph: passes that adjust each smoothing length towards --kp-ngb "
                          "neighbours before the final density (default 3).  Fewer is faster; h then follows "
@@ -790,6 +802,9 @@ def main(argv=None):
         if a.kp_method is not None: cfg["kp_method"] = a.kp_method
         if a.kp_ngb is not None: cfg["kp_ngb"] = a.kp_ngb
         if a.sph_nlist is not None: cfg["sph_nlist"] = a.sph_nlist == "on"
+        if a.h2_spin is not None and a.h2_spin != (cfg.get("h2_spin", "frozen") or "frozen"):
+            sys.exit("--h2-spin cannot be changed when resuming (start a new run)")
+        if a.sph_balsara is not None: cfg["sph_balsara"] = a.sph_balsara == "on"
         if a.sph_relax is not None: cfg["sph_relax"] = a.sph_relax
         if a.rad_rtol is not None: cfg["rad_rtol"] = a.rad_rtol
         gs_old = cfg.get("grav_split", "cell") or "cell"
@@ -904,6 +919,8 @@ def main(argv=None):
             print("  --gpu-gravity: CuPy not available, gravity stays on the host path")
         elif (cfg.get("grav_split", "cell") or "cell") == "particle" or (cfg.get("grav_levels", "nested") or "nested") != "nested":
             print("  --gpu-gravity applies to --grav-split cell with --grav-levels nested only; not used")
+    if sim.gas.ortho_para != "frozen":
+        print("H2 heat capacity: ortho/para in thermal equilibrium (--h2-spin equilibrium, experimental)")
     gs = cfg.get("grav_split", "cell") or "cell"
     sim.H.grav_split = gs == "particle"
     if a.resume and gs != gs_old:
@@ -957,6 +974,9 @@ def main(argv=None):
         sim.H.sph_nlist = bool(cfg.get("sph_nlist", False)) and meth == "sph"
         if sim.H.sph_nlist:
             print("SPH neighbour lists (--sph-nlist on, experimental speed-up)")
+        sim.H.sph_balsara = bool(cfg.get("sph_balsara", False)) and meth == "sph"
+        if sim.H.sph_balsara:
+            print("SPH viscosity with the Balsara shear switch (--sph-balsara on, experimental)")
         sim.H.sph_relax = int(cfg.get("sph_relax", 3))
         if sim.H.sph_relax != 3 and meth == "sph":
             print(f"SPH smoothing-length passes per evaluation: {sim.H.sph_relax} (default 3)")

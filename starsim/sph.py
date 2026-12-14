@@ -36,6 +36,10 @@ searches the 27 cells around it on the finest grid whose cell is at least 2 h wi
 Opt-in (--sph-nlist): that search is done once per evaluation into a neighbour list
 (radius 2 h x 1.1), which the density passes and the force pass then use; same pairs,
 same results up to float round-off (see _nl_build).
+Opt-in (--sph-balsara): the pair viscosity is multiplied by the mean of the two
+particles' f = |div v| / (|div v| + |curl v| + 1e-4 c_s/h) (Balsara 1995), so that it acts
+in compression (shocks) but hardly in shear (a differentially rotating disk); strong compression
+(-div v > c_s / 2h) gets the full viscosity, see _bal_store.
 """
 import os
 import numpy as np
@@ -97,6 +101,9 @@ class KPSPH:
         self.nl_kmax = 4                         # list build: up to (2k+1)^3 cells of size >= R/k
                                                  # (build 292 / 134 / 92 ms for k <= 2 / 3 / 4)
         self.nl = None
+        # opt-in (--sph-balsara): shear switch on the pair viscosity; field made on first use
+        self.use_bal = False
+        self.bal = None
 
     # ------------------------------------------------------------ geometry
     def set_levels(self, levels):
@@ -439,7 +446,7 @@ class KPSPH:
                     self.gas.kp_ok[p] = ti.i8(1)
 
     @ti.func
-    def _fpair(self, i, j, xi, hi, Pi, vi, mi, kpi):
+    def _fpair(self, i, j, xi, hi, Pi, vi, mi, kpi, bal: ti.template()):
         """one pair of the force pass seen from i (same as the cell-search loop body in
         _forces): returns (a_i x, y, z, e_i, signal-speed candidate); the reaction on j is
         added here"""
@@ -471,6 +478,8 @@ class KPSPH:
                     mu = hb * vr / (r * r + 0.01 * hb * hb)
                     rb = 0.5 * (self.rho[i] + self.rho[j])
                     PI = (-self.par[1] * 0.5 * (self.cs[i] + self.cs[j]) * mu + self.par[2] * mu * mu) / rb
+                    if ti.static(bal == 1):
+                        PI *= 0.5 * (self.bal[i] + self.bal[j])
                     gh = 0.5 * g
                     ai += -mj * PI * gh
                     ti.atomic_add(self.gas.akp[j], mi * PI * gh)
@@ -480,8 +489,77 @@ class KPSPH:
                 out = ti.Vector([ai[0], ai[1], ai[2], ei, vsc])
         return out
 
+    @ti.func
+    def _grad_pair(self, i, j, hi):
+        """one neighbour's share of D = sum m_j (v_j - v_i) grad W and M = sum m_j (x_j - x_i) grad W"""
+        D = ti.Matrix.zero(ti.f32, 3, 3); M = ti.Matrix.zero(ti.f32, 3, 3)
+        if j != i:
+            d = self.gas.x[i] - self.gas.x[j]
+            r = d.norm()
+            if r < 2.0 * hi and r > 0:
+                g = self.gas.m[j] * self.dW(r, hi) / r * d
+                D = (self.vn[j] - self.vn[i]).outer_product(g)
+                M = -d.outer_product(g)
+        return D, M
+
+    @ti.func
+    def _bal_store(self, i, D, M):
+        """Balsara factor from the neighbour sums.  grad v = D M^-1 is exact for any linear flow
+        (uniform shear, solid rotation) whatever the particle positions; the plain D / rho would
+        see a false divergence in shear.  Too one-sided a neighbourhood: plain D / rho."""
+        ri = 1.0 / ti.max(self.rho[i], 1e-30)
+        D = D * ri; M = M * ri                          # M ~ unit matrix
+        G = D
+        if M.determinant() > 0.05:
+            G = D @ M.inverse()
+        dv = G[0, 0] + G[1, 1] + G[2, 2]
+        div = ti.abs(dv)
+        curl = ti.Vector([G[2, 1] - G[1, 2], G[0, 2] - G[2, 0], G[1, 0] - G[0, 1]]).norm()
+        f = div / (div + curl + 1e-4 * self.cs[i] / self.h[i] + 1e-30)
+        # shocks keep the full viscosity: f rises to 1 where the gas closes in at 1/2 c_s or more per
+        # smoothing length (Balsara's f alone left the particle disorder behind a Mach 7 shock
+        # undamped: shocked gas 18% too cool, t_balsara.py C)
+        f = ti.max(f, ti.min(-2.0 * dv * self.h[i] / ti.max(self.cs[i], 1e-30), 1.0))
+        if self.cnt[i] < 0.25 * self.par[0]:            # too few neighbours for a gradient (same limit as
+            f = 1.0                                     # kp_ok): keep the full viscosity
+        self.bal[i] = f
+
     @ti.kernel
-    def _forces(self, nl: ti.template()):
+    def _balsara(self, nl: ti.template()):
+        """--sph-balsara: f = |div v| / (|div v| + |curl v| + 1e-4 c_s/h) of each relevant particle.
+        Each particle writes only its own value (no atomics)."""
+        N = self.N
+        for i in range(self.gas.n[None]):
+            self.bal[i] = 1.0
+        if ti.static(nl == 1):
+            for i in range(self.gas.n[None]):
+                if self.rel[i] == 1 and self._use_list(i, self.h[i]) == 1:
+                    row = self.rid[i]; hi = self.h[i]
+                    D = ti.Matrix.zero(ti.f32, 3, 3); M = ti.Matrix.zero(ti.f32, 3, 3)
+                    base = row * ti.static(self.nl_K)
+                    for k in range(self.nl_cnt[row]):
+                        d_, m_ = self._grad_pair(i, self.nl[base + k], hi)
+                        D += d_; M += m_
+                    self._bal_store(i, D, M)
+        for i in range(self.gas.n[None]):
+            cs_here = self.rel[i] == 1
+            if ti.static(nl == 1):
+                cs_here = cs_here and self._use_list(i, self.h[i]) == 0
+            if cs_here:
+                hi = self.h[i]; L = self.slev[i]
+                c0 = self._cell(self.gas.x[i], L)
+                D = ti.Matrix.zero(ti.f32, 3, 3); M = ti.Matrix.zero(ti.f32, 3, 3)
+                for o in ti.static(ti.grouped(ti.ndrange((-1, 2), (-1, 2), (-1, 2)))):
+                    c = c0 + o
+                    if c.min() >= 0 and c.max() < N:
+                        f = self._flat(L, c)
+                        for k in range(self.starts[f], self.starts[f] + self.counts[f]):
+                            d_, m_ = self._grad_pair(i, self.entries[k], hi)
+                            D += d_; M += m_
+                self._bal_store(i, D, M)
+
+    @ti.kernel
+    def _forces(self, nl: ti.template(), bal: ti.template()):
         N = self.N
         for p in range(self.gas.n[None]):
             self.gas.akp[p] = ti.Vector([0.0, 0.0, 0.0]); self.gas.ekp[p] = 0.0
@@ -500,7 +578,7 @@ class KPSPH:
                     ai = ti.Vector([0.0, 0.0, 0.0]); ei = 0.0; vs = 2.0 * self.cs[i]
                     base = row * ti.static(self.nl_K)
                     for k in range(self.nl_cnt[row]):
-                        o5 = self._fpair(i, self.nl[base + k], xi, hi, Pi, vi, mi, kpi)
+                        o5 = self._fpair(i, self.nl[base + k], xi, hi, Pi, vi, mi, kpi, bal)
                         ai += ti.Vector([o5[0], o5[1], o5[2]]); ei += o5[3]
                         vs = ti.max(vs, o5[4])
                     if kpi or not ti.static(KP_ONESIDED):
@@ -555,6 +633,8 @@ class KPSPH:
                                         mu = hb * vr / (r * r + 0.01 * hb * hb)
                                         rb = 0.5 * (self.rho[i] + self.rho[j])
                                         PI = (-self.par[1] * 0.5 * (self.cs[i] + self.cs[j]) * mu + self.par[2] * mu * mu) / rb
+                                        if ti.static(bal == 1):
+                                            PI *= 0.5 * (self.bal[i] + self.bal[j])
                                         gh = 0.5 * g
                                         ai += -mj * PI * gh
                                         ti.atomic_add(self.gas.akp[j], mi * PI * gh)
@@ -660,7 +740,11 @@ class KPSPH:
                     self.gas.kp_scale(float(np.sqrt(E0 / E1)))
             self.need_smooth = False
         self._state(RHO_UNIT)
-        self._forces(nl)
+        if self.use_bal:
+            if self.bal is None:
+                self.bal = ti.field(ti.f32, self.gas.n_max)
+            self._balsara(nl)
+        self._forces(nl, 1 if self.use_bal else 0)
 
     def stats(self):
         s = self._stats().to_numpy()
