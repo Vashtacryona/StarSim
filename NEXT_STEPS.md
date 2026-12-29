@@ -2212,9 +2212,10 @@ and temperature of all 143 curves agree with their table C.1 to 0.003 dex.  Plot
 3. Sink particle, then other physics such as radiation pressure (see its section).
 4. Ion and ortho/para chemistry (next section).
 5. Magnetic fields, which need the ion densities from step 4.
-After the sink particle, place in the order still open (14 Dec): star model inside the sink, 1D shells, 2D later if it
-spins fast (section "Star model inside the sink").
+After the sink particle, place in the order still open (14 Dec): star model inside the sink, 1D shells + quadrupole, 2D
+only if it spins very fast (section "Star model inside the sink").
 Also after the sink particle (owner, 14 Dec): clouds with other starting compositions (section of that name).
+Also after the sink particle (owner, 29 Dec): several sinks, and an outside tidal field (section "Tides").
 Set aside for now (owner, 13 Dec): anything further on the ortho:para ratio, including a fixed adjustable para share
 (one number, a third version of the H2 heat table).  Runs keep the fixed 3:1 mix by default, so first-core
 temperatures, sizes and lifetimes stay provisional.
@@ -2356,7 +2357,17 @@ result, as for H2 dissociation now.  A particle stands for ~1e51 molecules, so a
   - Next, if this route is taken: keep the cell's rigid rotation at switch-on (kp_switch), and find why the collapse is faster
     and the energy falls.
 
-## Star model inside the sink: 1D shells, 2D later if it spins fast (plan, 14 Dec, nothing implemented)
+## Star model inside the sink: 1D shells + quadrupole, 2D only if it spins very fast (plan, 14 Dec, changed 29 Dec, nothing implemented)
+**Changed 29 Dec (owner): the main model is 1D plus a quadrupole**, f = f0(r) + f20(r) (3 cos^2 th - 1)/2 + f22(r) sin^2 th cos 2 phi.
+* f0: the 1D star below.  f20: flattening by spin and the phi-free part of a tide.  f22: the two tidal bulges (section "Tides", 3).
+  For steady rotation the centrifugal push is a round part (goes into f0) plus exactly the f20 shape, so spin and tides use the same
+  equation in r (Clairaut-Radau): nearly the cost of plain 1D (estimate).
+* Lost against 2D: strong flattening, spin varying with latitude, circulation between pole and equator (recipe only), narrow
+  features such as gas landing in a band at the equator.  Convection loses nothing (a recipe in both).
+* Error in shape ~ flattening squared (order of magnitude, not tested): spin 10% of break-up negligible, 30% ~0.3%, 50% ~1-2%, >= 80% fails.
+* Go 2D only above ~50% of break-up, or if spin varying with latitude is itself the question.  Near contact: 3D.
+* Tests: slow-rotation flattening and k2 of n = 1 and n = 1.5 polytropes against published values; zero spin and no companion gives
+  the 1D star unchanged.
 Idea (owner): use an equation of state for pressure and temperature inside the star, but let composition and nuclear energy
 come from reactions tracked in each shell.  Needs the sink particle first.  This is the realistic route to fusion: the 3D
 particles cannot follow a star for millions of years.
@@ -2378,16 +2389,38 @@ particles cannot follow a star for millions of years.
   part covers ~1e5 yr, steady H fusion takes ~30-50 Myr: the star continues alone after the 3D run.
 * Stages, each opt-in: (a) sink storing all of the above; (b) structure + equation of state + convection, checked against
   an n = 1.5 polytrope and published young-star tracks; (c) D fusion; (d) H chain, checked against a solar model (energy
-  books must close in every stage); (e) rotation per shell.
+  books must close in every stage); (e) rotation per shell with the f20 term; (f) f22 and the tidal torque, once there are several sinks.
 * **2D later, only if needed:** axisymmetric balance grad P = -rho grad Phi + rho Omega^2 s with 2D gravity on a grid fitted to
   the surface (as ESTER, which was built mainly for heavier stars).  More accurate for a fast spinner, not for convection: it
   still needs the recipe and a law for Omega(r, theta).  Guess: seconds to minutes per step, much harder to write.
   Flattening ~ half the square of spin / break-up spin: 10% -> ~0.5%, 30% -> ~5%, 50% -> ~12%.  Decide when the sink has
-  measured the angular momentum: above ~30-50% of break-up, go 2D.  Equation of state, reactions, opacities and
+  measured the angular momentum: above ~50% of break-up, go 2D (was ~30-50% before the quadrupole).  Equation of state, reactions, opacities and
   convection carry over from 1D.
 * Not for long times: a 2D model that follows the gas flow (steps of ~1 minute; 2D swirls merge into too-strong rolls).
 * Excited levels of H and H2 (3D gas, runs without a sink): a lookup table in T and density, almost free; not needed outside a
   sink.  Light in separate spectral lines: about one more radiation solve per band (that solve is ~64% of a run) - avoid.
+
+## Tides: several sinks, outside tidal field, tides on the star (plan, 29 Dec, nothing implemented; owner: after the sink particle)
+* Now: tides between gas inside the box come with the gravity.  Missing: masses outside the box (gravity is isolated), full
+  resolution at a second centre (one chain of boxes), a trustworthy tidal spin-up (needs the right friction; ours is likely too strong).
+1. **Several sinks.**  The sink proposal has one (D1).  Needs: creation at any peak that meets D1 outside existing sinks; every sink
+   acts directly on every particle and on every other sink (D5), time-step limit from sink pairs too; a rule for close pairs
+   (merge or keep, energy booked); a list of sinks in checkpoints, snapshots and log.  Write the first sink as a list of length one.
+   A second sink away from the densest peak only gets the coarse boxes: r_acc must span ~4 of ITS cells, until boxes branch.
+   Tests: two sinks on a circular and an eccentric orbit (energy, angular momentum, period); two sinks plus gas: totals kept.
+2. **Outside tidal field** (opt-in): mass M, distance d, direction n (fixed first, on an orbit later).
+   a = (G M / d^3) (3 (x . n) n - x), potential -(G M / d^3) (3 (x . n)^2 - x^2) / 2, x from the cloud's centre of mass.  In the kick, with
+   the potential in the energy ledger; no float64 atomics.  A field that changes with time does work on the gas: book it.
+   Valid for d much larger than the cloud.  Angular momentum is then NOT conserved (real torque): book it for t_spin / t_angmom.
+   Tests: free particles against the exact solution (cosh along n, cos across); M = 0 gives unchanged results; Etot flat with the
+   field fixed.  Size for our cloud (R 7500 AU, equal mass): tide / own gravity ~2 (R/d)^3 = 10% at 20,000 AU, 25% at 15,000 AU.
+3. **Tides on the star itself**, with the star model; only matters within ~10 stellar radii.  Companion in the equatorial plane:
+   Phi = -(G M r^2 / d^3) [ (3/4 sin^2 th - 1/2) + 3/4 sin^2 th cos 2(phi - phi_M) ].
+   The first part has no phi: it goes into a 2D (r, theta) star directly.  The second (the bulge facing the companion, and all of
+   the torque) cannot.  Add it as a small correction: Love number k2 from the star's density profile (Clairaut-Radau equation;
+   ~0.29 for a fully convective star), torque (3/2) k2 G M^2 R^5 / d^6 sin(2 lag), taken from the orbit and given to the spin.
+   The lag needs a friction recipe (convective turbulence), an input.  Works with the 1D star too: tides alone are no reason for 2D.
+   Fails near contact (bulge no longer small, mass transfer): that needs 3D.
 
 ## Clouds with other starting compositions (plan, 14 Dec, nothing implemented; owner: after the sink particle)
 * Now: Z scales dust, line cooling and opacity; it is stored in config.json (0.02) but has no run flag, only the preset
