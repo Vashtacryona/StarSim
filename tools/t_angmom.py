@@ -1,6 +1,7 @@
 # Angular-momentum ledger (14 Dec): which stage of advance() changes the cloud's total Lz?
 #   python tools/t_angmom.py NBIG      env CFG (a run's config.json), BETA (rotation, default 0.5 for a clear signal),
-#   STARSIM_ARCH, CKPT (start from a checkpoint instead of the cloud)
+#   STARSIM_ARCH, CKPT (start from a checkpoint instead of the cloud),
+#   COLLAM=1 (--coll-angmom on), PAIRFIX=1 (--pair-fix on)
 # Lz = sum m (x vy - y vx) of all particles, read before and after every call of each stage.
 # PASS if |change of Lz| per 10,000 yr is below 0.1% (a collapse takes ~130,000 yr).
 import os, sys, json
@@ -11,6 +12,7 @@ NBIG = int(sys.argv[1]) if len(sys.argv) > 1 else 40
 cfg = json.load(open(os.environ.get('CFG', 'runs/rot005_100k_bal_off/config.json')))
 cfg.update(arch=os.environ.get('STARSIM_ARCH', 'cpu'), profile=False)
 cfg['preset_args'] = dict(cfg['preset_args'], beta=float(os.environ.get('BETA', '0.5')))
+cfg.update(coll_angmom=os.environ.get('COLLAM') == '1', pair_fix=os.environ.get('PAIRFIX') == '1')
 ck = os.environ.get('CKPT')
 sim = Simulation(cfg, state=dict(np.load(ck)) if ck else None); H = sim.H; g = sim.gas
 def L():
@@ -34,5 +36,7 @@ for b in range(NBIG):
         print(f"t +{dt:.0f} yr: Lz {100 * (c[0] / L0[0] - 1):+.3f}% ({100 * (c[0] / L0[0] - 1) * 1e4 / dt:+.3f}% per 10,000 yr), mass {c[2]:.5f}", flush=True)
 for k, v in sorted(led.items(), key=lambda q: -abs(q[1][0])):
     print(f"  {k:26s} dLz {100 * v[0] / L0[0]:+.4f}%   dPy {v[1]:+.1e}")
+g.pair_by_cell(len(H.levels) * H.M ** 3); cn = g.counts.to_numpy()[:len(H.levels) * H.M ** 3]; cn = cn[cn > 0]
+print('collision cells: share of particles in cells of 1, 2-4, 5-7, >= 8:', ' '.join(f'{100 * cn[(cn >= a) & (cn <= b)].sum() / cn.sum():.0f}%' for a, b in ((1, 1), (2, 4), (5, 7), (8, 1 << 30))))
 rate = 100 * (L()[0] / L0[0] - 1) * 1e4 / (sim.t - t0)
 print(f"{'PASS' if abs(rate) < 0.1 else 'FAIL'}  Lz conserved: {rate:+.3f}% per 10,000 yr")

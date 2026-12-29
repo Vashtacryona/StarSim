@@ -518,7 +518,11 @@ class Hierarchy:
             if self.kp_scheme == 2:
                 self.gas.kp_switch_fix()
         self.gas.pair_by_cell(len(self.levels) * self.M ** 3)
+        if self.gas.vc0 is not None:             # --coll-angmom on
+            self.gas.save_v()
         self.gas.collide_pairs(0.0, 2, 0.0)
+        if self.gas.vc0 is not None:
+            self.gas.restore_cell_L()
         if self.kp_on:
             self.gas.kp_collide()
 

@@ -103,6 +103,8 @@ class Gas:
         self.ncell_cap = 0
         self.cell_scan = "blocks"                   # --cell-scan tiled (opt-in, 8 Dec)
         self.scan_aux = None
+        self.pair_fix = False                       # --pair-fix on (opt-in, 14 Dec): no pairs from stale list entries (set before kernels compile)
+        self.vc0 = None                             # --coll-angmom on (opt-in, 14 Dec): velocities before the collisions
         self._step_seed = 1
         self.X, self.Y = X, Y
         self.sigma = sigma                          # collision cross-section [cm^2]
@@ -450,6 +452,99 @@ class Gas:
                 if ti.static(self.exact_rounding):
                     self.pair_energy_guard(i, j, E0p)
 
+    # ------------------------------------ angular momentum of the collisions (14 Dec)
+    def enable_coll_angmom(self):
+        self.vc0 = ti.Vector.field(3, ti.f32, self.n_max)
+
+    @ti.kernel
+    def save_v(self):
+        for p in range(self.n[None]):
+            self.vc0[p] = self.v[p]
+
+    @ti.func
+    def _v64(self, a):
+        return ti.Vector([ti.cast(a[k], ti.f64) for k in ti.static(range(3))])
+
+    @ti.kernel
+    def restore_cell_L(self):
+        """--coll-angmom on: a pair collision sends two particles a distance apart off in a
+        random direction, which keeps momentum and energy but erases the pair's own spin
+        mu d x g.  After the collisions each cell's velocities about its centre of mass are
+        split into the rigid rotation that carries their angular momentum and a rest u' that
+        carries none (the cross terms of the energy vanish); the rotation is set back to the
+        one of before the collisions, omega = I^-1 L_before.  The energy then left,
+        K + E_int - E_rot, goes to u' and the internal energy: the change of E_rot is shared by degrees
+        of freedom, or (2-3 particles, or if one would go negative) in the proportion the
+        collisions left them in, so the balance of the degrees of freedom nearly holds in cells
+        with few particles too (tools/t_collam.py B: e_int ~1% low at 5, ~7% at 2.5 per cell).  Never
+        negative (except after endothermic chemistry: then the cell is left as it is).
+        One thread per cell; double precision, but no atomics."""
+        for s in range(self.n[None]):
+            p0 = self.sorted[s]; c = self.cell[p0]
+            first = 0
+            if c >= 0:
+                # entries beyond the sorted total are stale: they never sit at a cell's start
+                if self.starts[c] == s and self.counts[c] >= 2:
+                    first = 1
+            if first == 1:
+                cnt = self.counts[c]
+                z3 = ti.Vector([0.0, 0.0, 0.0], ti.f64)
+                M = ti.cast(0.0, ti.f64); r2 = ti.cast(0.0, ti.f64); nd = 0; ch = 0
+                x0 = self._v64(self.x[p0]); v0 = self._v64(self.vc0[p0])
+                xc = z3; vo = z3; vn = z3
+                for a in range(cnt):
+                    p = self.sorted[s + a]
+                    if self.kp[p] < 0.5:
+                        m = ti.cast(self.m[p], ti.f64); M += m; nd += 1
+                        q = self._v64(self.x[p]) - x0
+                        xc += m * q; r2 += m * q.dot(q)
+                        vo += m * (self._v64(self.vc0[p]) - v0); vn += m * (self._v64(self.v[p]) - v0)
+                        dv = self.v[p] - self.vc0[p]
+                        if dv.dot(dv) > 0:
+                            ch = 1
+                if ch == 1 and nd >= 2:
+                    xc /= M; vo /= M; vn /= M; r2 = r2 / M - xc.dot(xc)
+                    if r2 > 0:
+                        rs = ti.sqrt(r2)              # positions / rs, masses / M
+                        L0 = z3; L1 = z3
+                        K1 = ti.cast(0.0, ti.f64); Ei = ti.cast(0.0, ti.f64)
+                        I = ti.Matrix.zero(ti.f64, 3, 3)
+                        for a in range(cnt):
+                            p = self.sorted[s + a]
+                            if self.kp[p] < 0.5:
+                                f = ti.cast(self.m[p], ti.f64) / M; q = (self._v64(self.x[p]) - x0 - xc) / rs
+                                un = self._v64(self.v[p]) - v0 - vn; uo = self._v64(self.vc0[p]) - v0 - vo
+                                L0 += f * q.cross(uo); L1 += f * q.cross(un)
+                                K1 += 0.5 * f * un.dot(un); Ei += f * ti.cast(self.e[p], ti.f64)
+                                I += f * (q.dot(q) * ti.Matrix.identity(ti.f64, 3) - q.outer_product(q))
+                        # trace(I) = 2; the small term handles particles on a line (no inertia about it)
+                        Iv = (I + 1e-9 * ti.Matrix.identity(ti.f64, 3)).inverse()
+                        w0 = Iv @ L0; w1 = Iv @ L1
+                        Kr = ti.cast(0.0, ti.f64); Er = ti.cast(0.0, ti.f64)
+                        for a in range(cnt):
+                            p = self.sorted[s + a]
+                            if self.kp[p] < 0.5:
+                                f = ti.cast(self.m[p], ti.f64) / M; q = (self._v64(self.x[p]) - x0 - xc) / rs
+                                ur = self._v64(self.v[p]) - v0 - vn - w1.cross(q); ut = w0.cross(q)
+                                Kr += 0.5 * f * ur.dot(ur); Er += 0.5 * f * ut.dot(ut)
+                        A = K1 + Ei - Er; B = Kr + Ei     # energy for u' and internal, and what they hold now
+                        if A >= 0 and B > 1e-9 * (K1 + Ei):
+                            s2 = A / B; sk = s2
+                            # by degrees of freedom where both stay positive (less bias from 4 particles on, t_collam B)
+                            zt = self.zeta(self.T_p[p0], self.f2[p0], self.fi[p0])
+                            at = 3.0 / (3.0 + zt); d = A - B
+                            if nd >= 4 and Kr + at * d > 0 and Ei + (1.0 - at) * d > 0 and Ei > 0:
+                                sk = 1.0 + at * d / Kr; s2 = 1.0 + (1.0 - at) * d / Ei
+                            sc = ti.sqrt(sk)
+                            for a in range(cnt):
+                                p = self.sorted[s + a]
+                                if self.kp[p] < 0.5:
+                                    q = (self._v64(self.x[p]) - x0 - xc) / rs
+                                    ur = self._v64(self.v[p]) - v0 - vn - w1.cross(q)
+                                    un = v0 + vo + w0.cross(q) + sc * ur
+                                    self.v[p] = ti.Vector([ti.cast(un[k], ti.f32) for k in ti.static(range(3))])
+                                    self.e[p] = ti.cast(ti.cast(self.e[p], ti.f64) * s2, ti.f32)
+
     @ti.func
     def pair_energy64(self, i, j):
         """kinetic + internal + chemical energy of particles i, j in f64 [M_sun (km/s)^2]"""
@@ -688,6 +783,11 @@ class Gas:
         for s in range(total):
             p = self.sorted[s]; c = self.cell[p]
             cnt = ti.cast(self.counts[c], ti.i64)
+            if ti.static(self.pair_fix):
+                # particles that sit out this sub-step (cell -1) are not sorted: beyond the sorted
+                # total, sorted[] holds entries of earlier sub-steps, which made extra pairs
+                if c < 0 or s >= self.starts[c] + self.counts[c]:
+                    cnt = 0
             if cnt >= 2:
                 k = ti.cast(s - self.starts[c], ti.i64)
                 h = ti.cast((c * 1103515245 + seed * 12345) & 0x7fffffff, ti.i64)

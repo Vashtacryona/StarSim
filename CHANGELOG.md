@@ -4,6 +4,36 @@ What changed, why, and how it was checked.  Newest first.  Status: **default** (
 every run), **opt-in** (needs a flag), **test only**.  Details and numbers are in
 NEXT_STEPS.md under the same dates; the owner's requirements are in PRINCIPLES.md.
 
+## 14 Dec 2026 - t_spin.py (test only); three rotating collapses with --coll-angmom and --pair-fix
+
+* What: t_spin.py reads a run's snapshots: Lz ledger with the escaped gas, spin by mass shell, spin of the core over time.
+* Why: does the rotation fix hold through a whole collapse?
+* Check (GTX 1050, 100k): total Lz kept to 0.2-0.5% apart from escaped gas (before: 25% lost).  But the innermost 2% of the mass
+  still passes ~90% of its spin outwards: first cores have ~10x too little, no disk.  Balsara on/off: no verdict.
+  With particle pressure from the start (--kinetic-pressure 1e-21): core spin 2-3x better, most of the rest lost at switch-on;
+  but that collapse is faster and loses more energy (unexplained).
+* Status: --coll-angmom does what it should; **rotating runs still not valid**.  NEXT_STEPS "Rotating collapses with --coll-angmom".
+
+## 14 Dec 2026 - `--coll-angmom on` (collisions keep each cell's angular momentum; opt-in)
+
+* What: Gas.restore_cell_L: after the DSMC collisions of a cell its rigid rotation is set back to the one of before them;
+  the energy goes to or from the random motions and the internal energy.  Double precision, no atomics.  New tool t_collam.py.
+* Why: random-direction pair collisions lost ~2.5% of the cloud's rotation per 10,000 yr.
+* Check (GTX 1050): t_collam A: cell angular momentum kept to 3e-8, momentum 3e-7, energy 1e-6 (off: -29% in one round);
+  B: equilibrium within 0.3% from 10 particles per cell, internal energy 1% low at 5 and 7% low at 2.5 (known bias; about half
+  of the cloud's particles are in cells of 2-7).  t_angmom: -2.59 -> -0.004% per 10,000 yr, PASS.  t_ptxscan: no f64 atomics.
+* Status: opt-in.
+
+## 14 Dec 2026 - `--pair-fix on` (bug in the collision pairing; opt-in)
+
+* What: _make_pairs ignores entries of sorted[] beyond the sorted total.
+* Why: on sub-steps where some levels sit out, entries left over from earlier sub-steps made extra pairs (test with 70% idle:
+  ~70% too many), always inside the right cell.  A particle could be in two collisions at once (on the GPU one result then
+  overwrites the other, so momentum and energy of the pair are not kept) and collided too often.  Every run with
+  hierarchical time steps so far had it.
+* Check: t_collam C: exactly floor(n/2) pairs per cell, none twice (PASS; FAIL with PAIRFIX=0).
+* Status: opt-in, so that older runs can be compared; proposed as the default.
+
 ## 14 Dec 2026 - angular-momentum tools: t_rot.py, t_angmom.py (test only); collisions lose rotation
 
 * What: t_rot.py (from a checkpoint: total Lz against the starting cloud, core flattening, v_phi vs circular);

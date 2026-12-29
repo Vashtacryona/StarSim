@@ -2207,10 +2207,14 @@ and temperature of all 143 curves agree with their table C.1 to 0.003 dex.  Plot
 
 ## Order of work agreed with the owner (13 Dec)
 1. Finish the queued 100k runs at 10 K (--t-bg 10): runs/t10_100k_frozen, runs/t10_100k_equilibrium.
-2. Regular and rotating 500k runs on two 5090s (rotating: beta 0.005, --sph-balsara on).
+2. Regular and rotating 500k runs on two 5090s (rotating: beta 0.005, --sph-balsara on).  14 Dec: the rotating one waits for
+   the inner-gas friction (section "Rotating collapses with --coll-angmom").
 3. Sink particle, then other physics such as radiation pressure (see its section).
 4. Ion and ortho/para chemistry (next section).
 5. Magnetic fields, which need the ion densities from step 4.
+After the sink particle, place in the order still open (14 Dec): star model inside the sink, 1D shells, 2D later if it
+spins fast (section "Star model inside the sink").
+Also after the sink particle (owner, 14 Dec): clouds with other starting compositions (section of that name).
 Set aside for now (owner, 13 Dec): anything further on the ortho:para ratio, including a fixed adjustable para share
 (one number, a third version of the H2 heat table).  Runs keep the fixed 3:1 mix by default, so first-core
 temperatures, sizes and lifetimes stay provisional.
@@ -2302,3 +2306,100 @@ result, as for H2 dissociation now.  A particle stands for ~1e51 molecules, so a
 ## Energy step on resume (found 14 Dec, open)
 * Resuming a rotating 100k run from ckpt 6860 gave Etot -3.4718e41 where the original had -3.4691e41 at the same time (0.08%).
   Suspected: the grids are rebuilt and the measured Egrav shifts.  Not confirmed.
+
+## --coll-angmom and --pair-fix (14 Dec; tools/t_collam.py, t_angmom.py COLLAM=1 PAIRFIX=1)
+* Per cell after its collisions: omega = I^-1 L_before; u' = v - v_cm - omega_after x r; v = v_cm + omega x r + s u'.
+  K + E_int - E_rot is what u' and e may hold.
+* Three ways to share that energy were tried (e_int / equilibrium at 2.5 / 5 / 10 / 20 particles per cell, 600 K):
+  all from u' 0.81 / 0.96 / 0.995 / 0.995; in proportion 0.91 / 0.97 / 0.993 / 1.001; by degrees of freedom
+  0.89 / 0.988 / 1.004 / 0.999.  Built: degrees of freedom from 4 particles on, in proportion below: 0.93 / 0.989 / 1.001 / 0.998.
+* Cloud, 80 big steps: beta 0.5 -2.59 -> -0.004% per 10,000 yr; beta 0.005 -0.002%.
+  Particles in cells of 1 / 2-4 / 5-7 / >= 8: 10 / 39 / 23 / 29%.  The bias acts only where the internal modes are active.
+* Not restored: the spin inside a cell when kinetic pressure switches on (kp_switch: v = cell mean); not measured.
+* --pair-fix: the stale pairs may also be the cause of the unexplained large corrections of --exact-rounding (a particle in two
+  pairs at once breaks the pair-energy guard).  A guess, not tested.
+* Seen in passing: the DSMC velocities are not quite Maxwellian once internal modes are active (4th moment 3.3 instead of 3,
+  flag on or off).  Likely the Larsen-Borgnakke draw uses coefficients per gram (sum ~0.5) instead of half the degrees of freedom
+  (beta_rv): right means, too wide a scatter.  Pressure and temperature use second moments only.  Not changed.
+
+## Rotating collapses with --coll-angmom and --pair-fix: the total is kept, the inner gas still loses its spin (14 Dec; t_spin.py, t_rot.py)
+* 100k, beta 0.005, 1.5 h each: rot005_fix (old cloud, Balsara on), rot005_t10_bal_on / _off (10 K, overdensity 1.355, H2 equilibrium).
+* **Total Lz: fixed.**  Change since the first snapshot / carried off by escaped gas (estimate) / rest:
+  before (rot005_100k_bal_on) -29.0 / -4.3 / -24.8%; rot005_fix -3.1 / -2.8 / -0.3%; 10 K on -7.5 / -7.3 / -0.2%, off -7.9 / -7.4 / -0.5%.
+  (t_rot's "change" compares with the bulk rotation of the preset; the random thermal motions add -1.4% to it at t = 0.)
+* **Inner gas: not fixed.**  <j_z> by mass shell [AU km/s], cloud's rotation law -> first core:
+  | mass | old cloud | before | rot005_fix | 10 K cloud | on | off |
+  |---|---|---|---|---|---|---|
+  | 0-1% | 2.0 | -0.14 | 0.17 | 1.8 | 0.10 | 0.11 |
+  | 1-2% | 4.5 | 0.13 | 0.66 | 4.0 | 0.25 | 0.17 |
+  | 2-10% | 12.0 | 0.30 | 4.4 | 10.8 | 3.5 | 4.4 |
+  | 10-25% | 28.8 | 4.7 | 17.6 | 26.0 | 17.6 | 16.1 |
+  | 25-50% | 62 | 26 | 59 | 56 | 54 | 53 |
+  Without friction, magnetic fields or spiral arms each shell should roughly keep its own.  The first core has ~10x too little,
+  so no disk: v_phi 0.05-0.09 of circular, c/a 0.9-0.97.
+* Likely cause: the DSMC viscosity (partners up to a cell apart), same origin as the artificial conduction.  Not proven.  Cells
+  follow the Jeans length, so 500k particles are not expected to cure it (not tested).
+* At 100k the thermal motions also give the innermost shells a random <j_z> of +-3 to 5 at the start, more than their rotation.
+* **Balsara on/off: no verdict.**  At rho_c 2e-9: <j> 0.12 / 0.13, v_phi 0.046 / 0.052 of circular, c/a both ~0.95.  One run each,
+  and the spin is gone before the gas reaches the SPH region.  It needs a core that rotates.
+* So a rotating 500k run on a rented 5090 is not worth it yet.
+* Tested: runs/rot005_t10_sphall, particle pressure from the start (--kinetic-pressure 1e-21 --kp-split 0, Balsara on, 2.5 h).
+  Only ~53% of the particles are in that mode all run (the rest stay DSMC).
+  - Shells 0-1 / 1-2 / 2-10 / 10-25%: cloud 1.8 / 4.0 / 10.8 / 26.0 -> 12,600 yr later -0.03 / 0.7 / 7.4 / 21.4 -> first core
+    0.34 / 1.34 / 6.4 / 21.6.  The big drop happens at switch-on (kp_switch: bulk velocity = cell mean, which also erases the
+    thermal noise), then the shells keep their spin within the noise until rho_c ~1e-16; the innermost 1% halves in the collapse.
+  - First core: <j> 0.37-0.46 (DSMC runs 0.12-0.24), v_phi 0.05-0.16 of circular, c/a 0.86-0.95, E_rot/|E_grav| 0.009.  Better,
+    still ~5x short of the cloud's rotation law for that mass; no disk.
+  - Total Lz: rest +0.3 to +0.6% (escaped gas -2.9%).
+  - NOT the same collapse: first core at 124,600 yr instead of ~162,000; Etot fell 5.5e39 erg from rho_c 1e-15 to 5e-10 (10x the DSMC
+    runs); 1969 particles above 1e-12 (no kp split) against ~11,000.  Causes not looked into.
+  - Next, if this route is taken: keep the cell's rigid rotation at switch-on (kp_switch), and find why the collapse is faster
+    and the energy falls.
+
+## Star model inside the sink: 1D shells, 2D later if it spins fast (plan, 14 Dec, nothing implemented)
+Idea (owner): use an equation of state for pressure and temperature inside the star, but let composition and nuclear energy
+come from reactions tracked in each shell.  Needs the sink particle first.  This is the realistic route to fusion: the 3D
+particles cannot follow a star for millions of years.
+* **Departure from the emergent-pressure rule**, stated and limited to the inside of the sink: the form of the pressure law is
+  imposed, P = sum n_i kT + a T^4 / 3 + electron degeneracy.  The n_i come from the reactions, so splitting H2, ionising H
+  and fusion change P by themselves.  The 3D gas outside stays as it is.
+* Each shell (a few hundred): mass, radius, energy, species (H2, H, H+, e-, D, 3He, 4He, Li, ...; ~20).
+  Structure dP/dm = -G m / (4 pi r^4), heat by light and convection, solved implicitly (long steps).
+* Reactions: rate = n1 n2 <sigma v> (halved for identical nuclei), <sigma v> from Maxwell speeds and tunnelling with measured
+  or calculated S(E).  Expected numbers, not dice (a shell holds ~1e54 particles).  Fast reactions (H2 splitting, ionisation)
+  as a balance.  No ignition switch: D at ~1e6 K (8.8e-13 J each), Li ~2.5-3e6 K, H ~1e7 K (4.3e-12 J per 4He, part of it
+  lost as neutrinos).
+* Convection: where grad_actual > grad_adiabatic; flux by mixing-length theory, alpha ~1.5-2 (an input; matters mostly in the
+  outer layers); mixes the composition.  Rotation: one spin rate per shell, slightly flattened shells, fed by the sink.
+* Other inputs: opacity tables, heat brought in by the arriving gas, transport of angular momentum between shells.
+* What it needs from the sink: mass, momentum, energy, angular momentum AND composition of what falls in.
+  What it gives back: luminosity, radius.
+* Cost (estimate, not measured): ms to tens of ms per step on the CPU vs ~800 ms per 3D substep (100k, GTX 1050).  The 3D
+  part covers ~1e5 yr, steady H fusion takes ~30-50 Myr: the star continues alone after the 3D run.
+* Stages, each opt-in: (a) sink storing all of the above; (b) structure + equation of state + convection, checked against
+  an n = 1.5 polytrope and published young-star tracks; (c) D fusion; (d) H chain, checked against a solar model (energy
+  books must close in every stage); (e) rotation per shell.
+* **2D later, only if needed:** axisymmetric balance grad P = -rho grad Phi + rho Omega^2 s with 2D gravity on a grid fitted to
+  the surface (as ESTER, which was built mainly for heavier stars).  More accurate for a fast spinner, not for convection: it
+  still needs the recipe and a law for Omega(r, theta).  Guess: seconds to minutes per step, much harder to write.
+  Flattening ~ half the square of spin / break-up spin: 10% -> ~0.5%, 30% -> ~5%, 50% -> ~12%.  Decide when the sink has
+  measured the angular momentum: above ~30-50% of break-up, go 2D.  Equation of state, reactions, opacities and
+  convection carry over from 1D.
+* Not for long times: a 2D model that follows the gas flow (steps of ~1 minute; 2D swirls merge into too-strong rolls).
+* Excited levels of H and H2 (3D gas, runs without a sink): a lookup table in T and density, almost free; not needed outside a
+  sink.  Light in separate spectral lines: about one more radiation solve per band (that solve is ~64% of a run) - avoid.
+
+## Clouds with other starting compositions (plan, 14 Dec, nothing implemented; owner: after the sink particle)
+* Now: Z scales dust, line cooling and opacity; it is stored in config.json (0.02) but has no run flag, only the preset
+  "primordial" sets it (to 0).  X = 0.70, Y = 0.28 are built in (constants.py).  Single elements are not tracked.
+* Steps, in this order:
+  1. --metallicity flag, and X, Y as run settings (new runs only, stored in the config).  The mean particle mass 2.33 m_H is
+     written out in presets.py, grid.py, hierarchy.py, dsmc.py, microphysics.py and run.py: compute it from X, Y, Z.
+     Tests: the default mix gives unchanged results; t_eq with another X, Y keeps Etot flat.  First use: the same cloud at Z / 10.
+  2. Composition per particle (C, O, D, ...), together with the CO / ion chemistry; the sink adds it up and hands it to the star
+     model (D: length of the D-fusion phase; He: luminosity; CNO: fusion above ~1.3 M_sun; Z: opacity, so its tables must
+     cover each mix).
+  3. H2 line cooling, only if the first stars (Z = 0) are wanted.  The preset "primordial" is not valid without it; those clouds
+     also start mostly atomic, with H2 forming on the way.
+* Range: about Z / 10 to 3 Z should be usable after step 1 (cooling and dust simply proportional to Z, an approximation; the range
+  is a judgement, not tested).  Much lower Z needs step 2.

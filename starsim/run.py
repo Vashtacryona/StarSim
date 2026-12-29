@@ -102,6 +102,9 @@ class Simulation:
         self.gas = Gas(self.n_cap, sigma=cfg["sigma"], z_rot=cfg["z_rot"],
                        ortho_para=cfg.get("h2_spin", "frozen") or "frozen")     # --h2-spin
         self.gas.exact_rounding = bool(cfg.get("exact_rounding", False))     # before any kernel that uses iso() compiles
+        self.gas.pair_fix = bool(cfg.get("pair_fix", False))                    # --pair-fix on
+        if cfg.get("coll_angmom", False):
+            self.gas.enable_coll_angmom()                                    # --coll-angmom on
         self.gas.grav_sum = cfg.get("grav_levels", "nested") in ("sum", "sum-gradient")   # before the Hierarchy
         self.gas.grav_gread = cfg.get("grav_levels", "nested") == "sum-gradient"
         self.gas.grav_stencil = int(cfg.get("grav_stencil", 2) or 2)          # before grad() compiles
@@ -529,7 +532,7 @@ def default_config(a):
                 rad_fused=a.rad_fused == "on",
                 rad_precond=a.rad_precond or "jacobi", rad_sums=a.rad_sums or "atomic",
                 kick_sums=a.kick_sums or "atomic", rad_cg64=a.rad_cg64 == "on", compensated_drift=a.compensated_drift == "on",
-                cell_scan=a.cell_scan or "blocks", rad_lean=a.rad_lean == "on", rad_extrap=a.rad_extrap == "on", rad_atol=a.rad_atol,
+                cell_scan=a.cell_scan or "blocks", coll_angmom=a.coll_angmom == "on", pair_fix=a.pair_fix == "on", rad_lean=a.rad_lean == "on", rad_extrap=a.rad_extrap == "on", rad_atol=a.rad_atol,
                 lev_loops=a.lev_loops == "on", gpu_gravity=a.gpu_gravity == "on",
                 few_reads=a.few_reads == "on",
                 grav_split=a.grav_split or "cell", exact_rounding=a.exact_rounding == "on",
@@ -546,6 +549,12 @@ def main(argv=None):
     ap.add_argument("--arch", default="cuda", help="cuda (NVIDIA), vulkan or cpu")
     ap.add_argument("--zeta-cr", type=float, default=3e-17, help="cosmic-ray ionisation rate [1/s]")
     ap.add_argument("--no-radiation", action="store_true")
+    ap.add_argument("--coll-angmom", choices=["on", "off"], default=None,
+                    help="on: give each collision cell back the angular momentum its random-direction "
+                         "collisions erase (energy and momentum kept; needed for rotating clouds; experimental)")
+    ap.add_argument("--pair-fix", choices=["on", "off"], default=None,
+                    help="on: fixes the collision pairing on sub-steps where some levels sit out (leftover "
+                         "list entries made extra pairs, so a particle could be in two collisions at once; experimental)")
     ap.add_argument("--h2-spin", choices=["frozen", "equilibrium"], default=None,
                     help="heat capacity of H2's rotation.  frozen (default): ortho:para fixed at 3:1, rotation stores "
                          "no heat below ~80 K (gamma 5/3).  equilibrium: ortho/para follow the temperature (gamma dips "
@@ -823,6 +832,8 @@ def main(argv=None):
         if a.rad_cg64 is not None: cfg["rad_cg64"] = a.rad_cg64 == "on"
         if a.compensated_drift is not None: cfg["compensated_drift"] = a.compensated_drift == "on"
         if a.cell_scan is not None: cfg["cell_scan"] = a.cell_scan
+        if a.pair_fix is not None: cfg["pair_fix"] = a.pair_fix == "on"
+        if a.coll_angmom is not None: cfg["coll_angmom"] = a.coll_angmom == "on"
         if a.rad_lean is not None: cfg["rad_lean"] = a.rad_lean == "on"
         if a.rad_extrap is not None: cfg["rad_extrap"] = a.rad_extrap == "on"
         if a.rad_atol is not None: cfg["rad_atol"] = a.rad_atol if a.rad_atol > 0 else None
@@ -900,6 +911,10 @@ def main(argv=None):
     if sim.H.rad_extrap:
         print("radiation solve starts from the last two solutions extrapolated (--rad-extrap on, experimental)" +
               ("" if sim.H.fast_radiation else ": NOT USED - needs --fast-radiation"))
+    if cfg.get("pair_fix", False):
+        print("collision pairing without leftover entries (--pair-fix on, experimental)")
+    if cfg.get("coll_angmom", False):
+        print("collisions keep each cell's angular momentum (--coll-angmom on, experimental)")
     if sim.gas.cell_scan != "blocks":
         print(f"collision-cell prefix sum: {sim.gas.cell_scan} (--cell-scan, experimental)")
     if sim.H.compensated_drift:
