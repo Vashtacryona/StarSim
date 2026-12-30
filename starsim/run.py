@@ -80,6 +80,13 @@ def write_snapshot(path, header, arrays):
     os.replace(path + ".tmp", path)
 
 
+def _start_density(d):
+    """density [g/cm^3] at each particle of a preset's starting cloud, from its 32nd neighbour (--kp-spin)"""
+    from scipy.spatial import cKDTree
+    x = np.asarray(d["x"], float); r = cKDTree(x).query(x, 33)[0][:, -1]
+    return 32 * np.asarray(d["m"], float) * M_sun / (4 / 3 * np.pi * (r * AU) ** 3)
+
+
 # --------------------------------------------------------------------- sim
 class Simulation:
     def __init__(self, cfg, state=None):
@@ -105,6 +112,8 @@ class Simulation:
         self.gas.pair_fix = bool(cfg.get("pair_fix", False))                    # --pair-fix on
         if cfg.get("coll_angmom", False):
             self.gas.enable_coll_angmom()                                    # --coll-angmom on
+        if cfg.get("kp_spin", False):
+            self.gas.enable_kp_spin()                                        # --kp-spin on
         self.gas.grav_sum = cfg.get("grav_levels", "nested") in ("sum", "sum-gradient")   # before the Hierarchy
         self.gas.grav_gread = cfg.get("grav_levels", "nested") == "sum-gradient"
         self.gas.grav_stencil = int(cfg.get("grav_stencil", 2) or 2)          # before grad() compiles
@@ -135,7 +144,15 @@ class Simulation:
         g.init_uniform(n, T, 1.0, 0.0, e_frac=1.0, mass=1.0, seed=c.get("seed", 0))
         st = g.get_state()
         st["x"] = d["x"].astype(np.float32)
-        st["v"] = (st["v"] + d["v"]).astype(np.float32)        # thermal + bulk
+        if c.get("kp_spin", False) and float(c.get("kp_rho", 0) or 0) > 0 and float(c.get("kp_rho", 0)) < d.get("rho_c", 0):
+            # --kp-spin on: gas that starts denser than the threshold starts in the kinetic-pressure mode, with the
+            # cloud's own flow as bulk velocity (exact: no split of a noisy cell mean) and its thermal velocity as w
+            rs = _start_density(d); k = rs > float(c["kp_rho"])
+            st["w"] = np.where(k[:, None], st["v"], 0).astype(np.float32); st["kp"] = k.astype(np.float32)
+            st["v"] = np.where(k[:, None], d["v"], st["v"] + d["v"]).astype(np.float32)
+            print(f"--kp-spin: {int(k.sum())} of {n} particles start in the kinetic-pressure mode with the cloud's own flow")
+        else:
+            st["v"] = (st["v"] + d["v"]).astype(np.float32)        # thermal + bulk
         st["m"] = d["m"].astype(np.float32)
         g.set_state(st)
         self.mesh.Td.fill(T)
@@ -532,7 +549,7 @@ def default_config(a):
                 rad_fused=a.rad_fused == "on",
                 rad_precond=a.rad_precond or "jacobi", rad_sums=a.rad_sums or "atomic",
                 kick_sums=a.kick_sums or "atomic", rad_cg64=a.rad_cg64 == "on", compensated_drift=a.compensated_drift == "on",
-                cell_scan=a.cell_scan or "blocks", coll_angmom=a.coll_angmom == "on", pair_fix=a.pair_fix == "on", rad_lean=a.rad_lean == "on", rad_extrap=a.rad_extrap == "on", rad_atol=a.rad_atol,
+                cell_scan=a.cell_scan or "blocks", coll_angmom=a.coll_angmom == "on", pair_fix=a.pair_fix == "on", kp_spin=a.kp_spin == "on", kp_split_rho=a.kp_split_rho or 0.0, sph_reach=a.sph_reach or 1, rad_lean=a.rad_lean == "on", rad_extrap=a.rad_extrap == "on", rad_atol=a.rad_atol,
                 lev_loops=a.lev_loops == "on", gpu_gravity=a.gpu_gravity == "on",
                 few_reads=a.few_reads == "on",
                 grav_split=a.grav_split or "cell", exact_rounding=a.exact_rounding == "on",
@@ -552,6 +569,16 @@ def main(argv=None):
     ap.add_argument("--coll-angmom", choices=["on", "off"], default=None,
                     help="on: give each collision cell back the angular momentum its random-direction "
                          "collisions erase (energy and momentum kept; needed for rotating clouds; experimental)")
+    ap.add_argument("--kp-spin", choices=["on", "off"], default=None,
+                    help="on: gas that switches to the kinetic-pressure mode keeps its collision cell's rotation (without "
+                         "it the bulk velocity is the cell's mean flow and that rotation is lost), and gas of a new run that starts "
+                         "above the threshold starts in that mode with the cloud's own flow.  Kept by the run once set")
+    ap.add_argument("--kp-split-rho", type=float, default=None, metavar="RHO",
+                    help="--kp-split acts only above RHO g/cm^3 (default 0: wherever the kinetic-pressure mode is on); for a low "
+                         "--kinetic-pressure threshold, e.g. 1e-13.  Kept by the run once set")
+    ap.add_argument("--sph-reach", type=int, choices=[1, 2, 3, 4], default=None,
+                    help="SPH neighbours up to K coarsest cells away instead of 1, so that thin outer gas finds enough of them "
+                         "(for a low --kinetic-pressure threshold).  Kept by the run once set")
     ap.add_argument("--pair-fix", choices=["on", "off"], default=None,
                     help="on: fixes the collision pairing on sub-steps where some levels sit out (leftover "
                          "list entries made extra pairs, so a particle could be in two collisions at once; experimental)")
@@ -833,6 +860,9 @@ def main(argv=None):
         if a.compensated_drift is not None: cfg["compensated_drift"] = a.compensated_drift == "on"
         if a.cell_scan is not None: cfg["cell_scan"] = a.cell_scan
         if a.pair_fix is not None: cfg["pair_fix"] = a.pair_fix == "on"
+        if a.kp_spin is not None: cfg["kp_spin"] = a.kp_spin == "on"
+        if a.kp_split_rho is not None: cfg["kp_split_rho"] = a.kp_split_rho
+        if a.sph_reach is not None: cfg["sph_reach"] = a.sph_reach
         if a.coll_angmom is not None: cfg["coll_angmom"] = a.coll_angmom == "on"
         if a.rad_lean is not None: cfg["rad_lean"] = a.rad_lean == "on"
         if a.rad_extrap is not None: cfg["rad_extrap"] = a.rad_extrap == "on"
@@ -986,6 +1016,14 @@ def main(argv=None):
         meth = cfg.get("kp_method", "mesh") or "mesh"
         sim.H.kp_scheme = {"mesh": 0, "mesh-checked": 1, "sph": 2}[meth]
         sim.H.kp_ngb = int(cfg.get("kp_ngb", 64) or 64)
+        sim.gas.kp_rsplit[None] = float(cfg.get("kp_split_rho", 0.0) or 0.0)
+        if ks > 0 and cfg.get("kp_split_rho"):
+            print(f"kinetic-pressure splitting only above {float(cfg['kp_split_rho']):g} g/cm^3 (--kp-split-rho)")
+        sim.H.sph_reach = int(cfg.get("sph_reach", 1) or 1) if meth == "sph" else 1
+        if sim.H.sph_reach > 1:
+            print(f"SPH neighbour search up to {sim.H.sph_reach} coarsest cells away (--sph-reach, experimental)")
+        if cfg.get("kp_spin", False):
+            print("kinetic-pressure switch-on keeps each cell's rotation (--kp-spin on, experimental)")
         sim.H.sph_nlist = bool(cfg.get("sph_nlist", False)) and meth == "sph"
         if sim.H.sph_nlist:
             print("SPH neighbour lists (--sph-nlist on, experimental speed-up)")

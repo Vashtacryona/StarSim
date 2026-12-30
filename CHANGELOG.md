@@ -4,6 +4,20 @@ What changed, why, and how it was checked.  Newest first.  Status: **default** (
 every run), **opt-in** (needs a flag), **test only**.  Details and numbers are in
 NEXT_STEPS.md under the same dates; the owner's requirements are in PRINCIPLES.md.
 
+## 30 Dec 2026 - `--kp-spin on`, `--sph-reach K`, `--kp-split-rho RHO` (particle pressure in the whole cloud; opt-in)
+
+* What: --kp-spin: gas switching to the kinetic-pressure mode keeps its statistics cell's rotation (Gas.kp_keep_spin; double precision,
+  no atomics); in a new run, gas that starts above the threshold starts in the mode with the cloud's own flow as bulk velocity.
+  --sph-reach: neighbours up to K (1-4) coarsest cells away.  --kp-split-rho: --kp-split only above RHO.
+  New tools t_kpspin.py, t_collapse1d.py.
+* Why: the switch-on erased the cell's rotation; thin gas never joined the mode; --kp-split would have split the whole cloud.
+* Check: t_kpspin PASS (CPU and GTX 1050): Lz lost at switch-on 0.58 / 1.56% -> 0.000%; thin gas that qualifies 4 -> 100%, density and
+  neighbours equal to a direct search.  Without the flags: t_nlist PASS, t_balsara A, B PASS; C (shock) -5.0% against a limit of 5%:
+  FAIL, the same on the code before this change.  New kernels: no atomics in the PTX.  t_ptxscan (whole step) not finished (> 5 min).
+* Collapses (100k, two runs): time within 3.5-5.5% of the 1-D calculation (DSMC envelope ~45% late); spin of the infalling gas mostly
+  kept (innermost 1% still loses half); no disk at beta 0.005.  NEXT_STEPS "The collapse time".
+* Status: opt-in; not run at 500k or into the second core.
+
 ## 14 Dec 2026 - t_spin.py (test only); three rotating collapses with --coll-angmom and --pair-fix
 
 * What: t_spin.py reads a run's snapshots: Lz ledger with the escaped gas, spin by mass shell, spin of the core over time.

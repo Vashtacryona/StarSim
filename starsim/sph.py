@@ -91,6 +91,9 @@ class KPSPH:
         self.alpha, self.beta = 1.0, 2.0
         self.rho_rel = 1e-14
         self.relax_passes = 3
+        # opt-in (--sph-reach K, set before the kernels compile): on the coarsest level the search may span
+        # K cells each way, so 2h may reach K cells instead of one (thin outer gas; <= nl_kmax = 4)
+        self.reach = 1
         # opt-in (--sph-nlist): neighbour list built once per evaluation (see _nl_build);
         # fields allocated on first use
         self.use_nl = False
@@ -139,6 +142,15 @@ class KPSPH:
         if found < 0:
             found = 0
         return found
+
+    @ti.func
+    def _reach(self, h, L):
+        """cells to search on each side of the particle's own on level L: 1 (cells there are >= 2h
+        wide), or up to self.reach (--sph-reach) on the coarsest level, where h may exceed that"""
+        k = 1
+        if ti.static(self.reach > 1):
+            k = ti.min(ti.max(ti.cast(ti.ceil(2.0 * h / self.dx[L] * 0.99999), ti.i32), 1), self.reach)
+        return k
 
     @ti.func
     def _search_level_k(self, p, R):
@@ -294,6 +306,23 @@ class KPSPH:
                 ti.atomic_min(self.lmin[None], L)
 
     @ti.kernel
+    def spin_cells(self):
+        """--kp-spin on: cell[] = statistics cell for this step's newcomers, -1 for all others (the collision
+        cells are kept in slev, which the next compute() sets anew)"""
+        for p in range(self.gas.n[None]):
+            self.slev[p] = self.gas.cell[p]
+            self.gas.cell[p] = -1
+            if self.gas.kp_sw[p] == 1:
+                L = self.gas.lev_stat[p]; c = self._cell(self.gas.x[p], L)
+                if c.min() >= 0 and c.max() < self.N:
+                    self.gas.cell[p] = self._flat(L, c)
+
+    @ti.kernel
+    def spin_cells_back(self):
+        for p in range(self.gas.n[None]):
+            self.gas.cell[p] = self.slev[p]
+
+    @ti.kernel
     def _count(self, nc: ti.i32):
         for c in range(nc):
             self.counts[c] = 0; self.cursor[c] = 0
@@ -381,8 +410,9 @@ class KPSPH:
                 L = self.slev[p]
                 c0 = self._cell(xp, L)
                 rho = 0.0; n = 0.0; drh = 0.0
-                for o in ti.static(ti.grouped(ti.ndrange((-1, 2), (-1, 2), (-1, 2)))):
-                    c = c0 + o
+                kr = self._reach(hp, L); nk = 2 * kr + 1
+                for io in range(nk * nk * nk):
+                    c = c0 + ti.Vector([io // (nk * nk) - kr, (io // nk) % nk - kr, io % nk - kr])
                     if c.min() >= 0 and c.max() < N:
                         f = self._flat(L, c)
                         for k in range(self.starts[f], self.starts[f] + self.counts[f]):
@@ -409,7 +439,7 @@ class KPSPH:
             s = ti.min(ti.max(s, 0.8), 1.25)
             hn = hp * s
             hfl = self.par[4] * dxl[self.gas.lev_leaf[p]]
-            hcp = 0.5 * dxl[self.lmin[None]]
+            hcp = 0.5 * ti.static(float(self.reach)) * dxl[self.lmin[None]]
             self.hfix[p] = ti.i8(0)
             if hn <= hfl or hn >= hcp:
                 self.hfix[p] = ti.i8(1)
@@ -549,8 +579,9 @@ class KPSPH:
                 hi = self.h[i]; L = self.slev[i]
                 c0 = self._cell(self.gas.x[i], L)
                 D = ti.Matrix.zero(ti.f32, 3, 3); M = ti.Matrix.zero(ti.f32, 3, 3)
-                for o in ti.static(ti.grouped(ti.ndrange((-1, 2), (-1, 2), (-1, 2)))):
-                    c = c0 + o
+                kr = self._reach(hi, L); nk = 2 * kr + 1
+                for io in range(nk * nk * nk):
+                    c = c0 + ti.Vector([io // (nk * nk) - kr, (io // nk) % nk - kr, io % nk - kr])
                     if c.min() >= 0 and c.max() < N:
                         f = self._flat(L, c)
                         for k in range(self.starts[f], self.starts[f] + self.counts[f]):
@@ -596,8 +627,9 @@ class KPSPH:
                 L = self.slev[i]
                 c0 = self._cell(xi, L)
                 ai = ti.Vector([0.0, 0.0, 0.0]); ei = 0.0; vs = 2.0 * self.cs[i]
-                for o in ti.static(ti.grouped(ti.ndrange((-1, 2), (-1, 2), (-1, 2)))):
-                    c = c0 + o
+                kr = self._reach(hi, L); nk = 2 * kr + 1
+                for io in range(nk * nk * nk):
+                    c = c0 + ti.Vector([io // (nk * nk) - kr, (io // nk) % nk - kr, io % nk - kr])
                     if c.min() >= 0 and c.max() < N:
                         f = self._flat(L, c)
                         for k in range(self.starts[f], self.starts[f] + self.counts[f]):
@@ -658,8 +690,9 @@ class KPSPH:
                 L = self.slev[i]
                 c0 = self._cell(xi, L)
                 sw = 0.0; s = 0.0
-                for o in ti.static(ti.grouped(ti.ndrange((-1, 2), (-1, 2), (-1, 2)))):
-                    c = c0 + o
+                kr = self._reach(hi, L); nk = 2 * kr + 1
+                for io in range(nk * nk * nk):
+                    c = c0 + ti.Vector([io // (nk * nk) - kr, (io // nk) % nk - kr, io % nk - kr])
                     if c.min() >= 0 and c.max() < N:
                         f = self._flat(L, c)
                         for k in range(self.starts[f], self.starts[f] + self.counts[f]):

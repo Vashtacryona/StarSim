@@ -90,6 +90,9 @@ class Gas:
         self.kpart = ti.field(ti.f64, 5 * 65536)      # --kick-sums tree: per-thread ledger totals (grid.KS_TT threads)
         self.coll_fix = ti.field(ti.f64, 2)           # --exact-rounding: pair-energy rounding returned (sum, sum of |.|) [M_sun (km/s)^2]
         self.kp_par = ti.field(ti.f32, 3)             # rho_on, rho_off [g/cm^3], relaxation
+        self.kp_rsplit = ti.field(ti.f32, ())         # --kp-split-rho: kp_msplit acts only above this density
+        self.kvo = None                               # --kp-spin on: velocity before the switch (enable_kp_spin)
+        self.keep_kp_spin = False
         self.kp_msplit = ti.field(ti.f32, ())         # kinetic-pressure gas: split down to this mass [M_sun] (0: off)
         self.kp_lev = ti.field(ti.i32, ())            # 1: pressure from the leaf (gravity) level, 0: statistics level
         self.pa = ti.field(ti.i32, n_max // 2 + 1)
@@ -929,7 +932,8 @@ class Gas:
             if self.m[p] > 2.0 * MJ / n_jeans:
                 out = 1
             # the kinetic-pressure mode needs its pressure profile resolved by particles
-            if self.kp_msplit[None] > 0 and rho > self.kp_par[0] and self.m[p] > 2.0 * self.kp_msplit[None]:
+            if self.kp_msplit[None] > 0 and rho > ti.max(self.kp_par[0], self.kp_rsplit[None]) \
+                    and self.m[p] > 2.0 * self.kp_msplit[None]:
                 out = 1
         return out
 
@@ -1001,6 +1005,8 @@ class Gas:
                     # motion (the whole cell switches together, so momentum is kept per
                     # cell; the per-particle energy difference m u.w is booked in kp_R)
                     ub = self.ubar[p]; wv = self.v[p] - ub
+                    if ti.static(self.keep_kp_spin):
+                        self.kvo[p] = self.v[p]
                     if self.kp_req[None] == 2:
                         # SPH pressure: each particle is a fluid element, so its random motion is
                         # its cell's thermal motion (not its own Maxwellian draw, whose scatter of
@@ -1102,6 +1108,61 @@ class Gas:
         for p in range(self.n[None]):
             if self.kp_sw[p] == 1:
                 self.w[p] *= sc
+
+    def enable_kp_spin(self):
+        """--kp-spin on (before kp_switch compiles)"""
+        self.kvo = ti.Vector.field(3, ti.f32, self.n_max)
+        self.keep_kp_spin = True
+
+    @ti.kernel
+    def kp_keep_spin(self):
+        """--kp-spin on: kp_switch gives a newcomer its statistics cell's mean flow, which drops the
+        cell's own rotation.  Here the newcomers of each statistics cell (cell[], sorted by
+        Hierarchy.collide_levels) get their own mean velocity plus the rigid rotation that carries their angular
+        momentum before the switch, omega = I^-1 sum m q x v_before: momentum and angular momentum of the cell's
+        newcomers are kept.  The energy comes out of the random motion of the same newcomers (never below a
+        quarter of it: then less rotation is given).  A newcomer alone in its cell keeps the mean flow.
+        One thread per cell, double precision, no atomics.  Runs after kp_switch and kp_switch_fix."""
+        for s in range(self.n[None]):
+            p0 = self.sorted[s]; c = self.cell[p0]
+            if c >= 0 and self.starts[c] == s and self.counts[c] >= 2:
+                cnt = self.counts[c]
+                z3 = ti.Vector([0.0, 0.0, 0.0], ti.f64)
+                M = ti.cast(0.0, ti.f64); r2 = ti.cast(0.0, ti.f64); xc = z3; V = z3
+                x0 = self._v64(self.x[p0])
+                for a in range(cnt):
+                    p = self.sorted[s + a]
+                    m = ti.cast(self.m[p], ti.f64); q = self._v64(self.x[p]) - x0
+                    M += m; xc += m * q; r2 += m * q.dot(q); V += m * self._v64(self.kvo[p])
+                xc /= M; V /= M; r2 = r2 / M - xc.dot(xc)
+                if r2 > 0:
+                    rs = ti.sqrt(r2); L = z3; I = ti.Matrix.zero(ti.f64, 3, 3)
+                    Kw = ti.cast(0.0, ti.f64); K0 = ti.cast(0.0, ti.f64)
+                    for a in range(cnt):
+                        p = self.sorted[s + a]
+                        f = ti.cast(self.m[p], ti.f64) / M; q = (self._v64(self.x[p]) - x0 - xc) / rs
+                        L += f * q.cross(self._v64(self.kvo[p]) - V)
+                        I += f * (q.dot(q) * ti.Matrix.identity(ti.f64, 3) - q.outer_product(q))
+                        w = self._v64(self.w[p]); Kw += 0.5 * f * w.dot(w)
+                        u = self._v64(self.v[p]); K0 += 0.5 * f * u.dot(u)
+                    om = (I + 1e-9 * ti.Matrix.identity(ti.f64, 3)).inverse() @ L
+                    A = ti.cast(0.0, ti.f64)
+                    for a in range(cnt):
+                        p = self.sorted[s + a]
+                        d = om.cross((self._v64(self.x[p]) - x0 - xc) / rs)
+                        A += 0.5 * ti.cast(self.m[p], ti.f64) / M * d.dot(d)
+                    B = 0.5 * V.dot(V) - K0                 # bulk energy gained: B + lam^2 A
+                    lam = ti.cast(0.0, ti.f64)
+                    if A > 0:
+                        lam = ti.sqrt(ti.min(ti.max((0.75 * Kw - B) / A, 0.0), 1.0))
+                    g = B + lam * lam * A
+                    if Kw > 0 and g <= 0.7500001 * Kw:
+                        sc = ti.sqrt(1.0 - g / Kw)
+                        for a in range(cnt):
+                            p = self.sorted[s + a]
+                            vn = V + lam * om.cross((self._v64(self.x[p]) - x0 - xc) / rs)
+                            self.v[p] = ti.Vector([ti.cast(vn[k], ti.f32) for k in ti.static(range(3))])
+                            self.w[p] = self.w[p] * ti.cast(sc, ti.f32)
 
     def kp_switch_fix(self):
         """SPH switch-on: the energy dropped when newcomers' velocities were split into the

@@ -60,6 +60,8 @@ H.compensated_drift = COMPDRIFT
 H.sph_balsara = _o.environ.get('BALSARA') == '1'            # --sph-balsara on
 if _o.environ.get('COLLAM') == '1':                            # --coll-angmom on, --pair-fix on
     H.gas.pair_fix = True; H.gas.enable_coll_angmom()
+if _o.environ.get('KPSPIN') == '1':                            # --kp-spin on, --sph-reach 4
+    H.gas.enable_kp_spin(); H.sph_reach = 4
 kr = float(cfg.get('kp_rho', 0) or 0)
 if kr > 0:                               # as run.py main()
     H.kp_on = True; H.kp_rho_on = kr; H.kp_rho_off = kr / 3.0; H.kp_relax = float(cfg.get('kp_relax', 3.0))

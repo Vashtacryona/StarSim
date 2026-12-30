@@ -474,6 +474,7 @@ class Hierarchy:
             if getattr(self, 'sph', None) is None:
                 from .sph import KPSPH
                 self.sph = KPSPH(self.gas, self.max_levels, self.N, n_ngb=getattr(self, 'kp_ngb', 64))
+                self.sph.reach = int(getattr(self, 'sph_reach', 1))          # opt-in --sph-reach
             # free-streaming neighbours that take part (and may switch on): dense enough to matter
             self.sph.rho_rel = min(1e-14, 0.3 * self.kp_rho_off)
             self.sph.use_nl = bool(getattr(self, 'sph_nlist', False))    # opt-in --sph-nlist
@@ -517,6 +518,14 @@ class Hierarchy:
             self.gas.kp_switch()
             if self.kp_scheme == 2:
                 self.gas.kp_switch_fix()
+                if self.gas.keep_kp_spin and self.gas.kp_sw_last[1] > 0:     # --kp-spin on, and there are newcomers
+                    # sort them by statistics cell (the cells whose mean flow they were given), then put
+                    # the collision cells back
+                    self.sph.set_levels(self.levels)
+                    self.sph.spin_cells()
+                    self.gas.pair_by_cell(len(self.levels) * self.N ** 3, nn=False)
+                    self.gas.kp_keep_spin()
+                    self.sph.spin_cells_back()
         self.gas.pair_by_cell(len(self.levels) * self.M ** 3)
         if self.gas.vc0 is not None:             # --coll-angmom on
             self.gas.save_v()

@@ -161,6 +161,8 @@ Run from the project root; all take `STARSIM_ARCH=cuda` to use the GPU (default 
   VARIANTS, NBIG, OUT, DRY=1.  bench_gpu.py now also takes RADRTOL, RADATOL.
 * cmp_rtol.py REF REF2 TEST... (8 Dec) - compares runs (folders with console/log) along the density
   track: T_c(rho_c), t(rho_c), Etot, yr/h; noise = REF vs REF2; verdict inside/outside the noise.
+* 30 Dec: t_kpspin.py (--kp-spin, --sph-reach, --kp-split-rho: conservation, neighbours, split; PASS), t_collapse1d.py RUN... (does a run
+  collapse at the right time?  1-D calculation with the run's own temperatures; CPU).  t_ptxscan.py takes KPSPIN=1.
 * Rotation (13-14 Dec): t_balsara.py (--sph-balsara: exact flows, shock, gas ring; env PARTS), t_rot.py RUN (rotation of a
   checkpoint's core; CPU), t_angmom.py NBIG (Lz ledger by stage; env BETA, CKPT; COLLAM=1 PAIRFIX=1:
   PASS; without: FAIL, ~2.5% of Lz lost per 10,000 yr), t_collam.py (--coll-angmom, --pair-fix: conservation per cell, equilibrium,
@@ -326,7 +328,10 @@ Run from the project root; all take `STARSIM_ARCH=cuda` to use the GPU (default 
   core (rtol 1e-3: 1.27x), inside the noise, 1.00x in the second core.  `--rad-precond poly`
   (opt-in): 0.62x iterations but dearer ones, no gain - not recommended.  The CG is memory-bound:
   what is left is cost per iteration.  NEXT_STEPS "What stops the radiation CG".
-* 14 Dec: **rotating runs are not valid yet**.  The DSMC collisions erased angular momentum (30% by the first core).
+* 30 Dec: **the DSMC envelope collapses ~45% too slowly** (against t_collapse1d.py; rotating or not) and spreads the spin.  Particle pressure in the
+  whole cloud (`--kinetic-pressure 1e-21 --kp-spin on --sph-reach 4 --kp-split-rho 1e-13`, opt-in) is within 3.5-5.5% and keeps most of the
+  spin of the infalling gas; no disk at beta 0.005 up to rho_c 3e-10.  Untested at 500k.  NEXT_STEPS "The collapse time".
+* 14 Dec: **rotating runs are not valid yet** (with the DSMC envelope).  The DSMC collisions erased angular momentum (30% by the first core).
   `--coll-angmom on` (opt-in) keeps the total (0.2-0.5% over a collapse), but the innermost gas still passes ~90% of its spin
   outwards, likely DSMC viscosity (NEXT_STEPS "Rotating collapses with --coll-angmom").
   `--pair-fix on` (opt-in, proposed default): stale entries made extra collision pairs in every hierarchical-time-step run.

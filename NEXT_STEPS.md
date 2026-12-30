@@ -2357,6 +2357,39 @@ result, as for H2 dissociation now.  A particle stands for ~1e51 molecules, so a
   - Next, if this route is taken: keep the cell's rigid rotation at switch-on (kp_switch), and find why the collapse is faster
     and the energy falls.
 
+## The collapse time: the DSMC clouds are ~45% late; particle pressure in the whole cloud (30 Dec; t_collapse1d.py, t_kpspin.py)
+* **Corrects the section above**: rot005_t10_sphall was not the wrong one.  Independent 1-D calculation of the same cloud (Lagrangian shells,
+  no rotation, the run's own temperatures by shell and time), time to rho_c 1e-14 [yr]:
+  | run | simulation | 1-D |
+  |---|---|---|
+  | t10_od1.355_equilibrium / frozen (DSMC, no rotation) | 152,577 / 154,502 | 108,282 / 108,836 |
+  | rot005_t10_bal_on / off (DSMC) | 161,086 / 159,899 | 108,848 / 108,577 |
+  | rot005_t10_sphall (half the gas in the mode) | 123,760 | 139,170 |
+  1-D checks: 300 / 600 shells 103,169 / 103,062; outside pressure or vacuum the same; 9 / 10 / 11 / 12 K: 89,939 / 103,062 / 122,333 / 169,943.
+* So the usual setup (DSMC envelope) holds the cloud up too long.  Not caused by --coll-angmom or rotation.  Likely the same cell-sized
+  viscosity that spreads the spin; not proven.  It affects every run so far with a DSMC envelope, incl. the planned regular 500k run.
+* "Etot fell 10x faster" was wrong too: over the same density range (1e-15 to 4e-10) it is 4.9e39 against 2.6e39 erg, ~2x.
+* Why only ~53% were in the mode: 2h could not exceed one coarsest cell (375 AU), so thin gas found < 16 neighbours.
+* Built (opt-in): --kp-spin, --sph-reach, --kp-split-rho (CHANGELOG 30 Dec).
+* **Two collapses with them** (runs/rot005_spin_bal_on, _off: 100k, beta 0.005, 10 K, overdensity 1.355, --kinetic-pressure 1e-21
+  --kp-spin on --sph-reach 4 --kp-split-rho 1e-13 + speed flags; 2.5 h each on the 1050; one run per setting, so small
+  differences prove nothing):
+  | | Balsara on | off |
+  |---|---|---|
+  | rho_c 1e-14 at [yr]; 1-D with the run's own T | 120,532; 116,399 (+3.5%) | 123,145; 116,761 (+5.5%) |
+  | last rho_c, T_c; mass above 1e-12 | 2.6e-10, 247 K; 0.0099 | 3.3e-10, 285 K; 0.0116 M_sun |
+  | <j> of mass shells 0-1 / 1-2 / 2-10 / 10-25%, end (start 1.78 / 4.04 / 10.8 / 26.0) | 0.94 / 2.95 / 9.9 / 25.7 | 0.85 / 2.78 / 9.7 / 25.6 |
+  | core of 0.0090-0.0099 M_sun: <j>, v_phi/circular, c/a | 0.92, 0.31, 0.80 | 0.89, 0.29, 0.85 |
+  | total Lz; carried off by escaped gas (estimate); rest | -4.6%; -5.4%; +0.7% | -7.6%; -4.8%; -2.8% |
+  | Etot from rho_c 1e-15 to the end | -2.6e39 erg | -4.0e39 erg |
+  DSMC envelope, for comparison: shells 0.10 / 0.25 / 3.5 / 17.6, core <j> 0.12-0.24.
+* Reading: the spread of spin through the infalling gas is mostly gone; the innermost 1% still loses about half its spin (1.78 -> 0.94),
+  partly before the core forms (1.40 at rho_c 2e-15).  **No disk**: a flattened first core at ~0.3 of circular speed (~10% rotational support).
+* Why no disk yet: r_c = j^2 / (G M_inside) if spin is kept: ~2 AU for the 2-10% shell, ~4 for 10-25%, ~10 for 25-50%, against a core
+  of R90 ~5 AU.  Gas that could orbit outside the core arrives after ~0.25 M_sun has fallen in: thousands of years at ~5e-5 M_sun/yr,
+  and the run does ~45 yr/h.  So beta 0.005 needs the sink; a faster-rotating cloud (r_c grows as beta) may show one at the first core.
+* Not done: larger beta; a non-rotating collapse with these flags; repeats; speed and memory at 500k; the second core.
+
 ## Star model inside the sink: 1D shells + quadrupole, 2D only if it spins very fast (plan, 14 Dec, changed 29 Dec, nothing implemented)
 **Changed 29 Dec (owner): the main model is 1D plus a quadrupole**, f = f0(r) + f20(r) (3 cos^2 th - 1)/2 + f22(r) sin^2 th cos 2 phi.
 * f0: the 1D star below.  f20: flattening by spin and the phi-free part of a tide.  f22: the two tidal bulges (section "Tides", 3).
